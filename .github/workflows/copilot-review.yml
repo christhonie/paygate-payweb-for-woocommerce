@@ -1,15 +1,20 @@
 name: '🤖 Copilot Review'
-# Requests a Copilot code review when a pull request opens or leaves draft, through the shared
-# workflow in christhonie/event. RELEASE_PAT is the operator's token: GitHub only accepts a review
-# request for Copilot from a user, not from the workflow token.
-# Pull requests from forks get no secrets and no write token, so none of the route's workflows
-# acts on them; a fork PR is reviewed by the repository's automatic Copilot review and never
-# carries the ready-to-merge label, which is the right signal for code the maintainer has not
-# adopted. The route serves the maintainer's own branches.
+# Requests a Copilot code review of one pull request, through the shared workflow in
+# christhonie/idealogic-workflows. Started only by the software factory's controller, by dispatch,
+# for a pull request it gives to Copilot; no pull request event starts it. RELEASE_PAT is the
+# operator's token: GitHub only accepts a review request for Copilot from a user, not from the
+# workflow token.
+# A dispatched run executes this workflow from the default branch, never a pull request's code, so
+# a pull request from a fork is safe to request a review for. The route still serves the
+# maintainer's own branches: a fork PR never carries the ready-to-merge label.
 
 on:
-  pull_request:
-    types: [opened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pull-request:
+        description: The pull request to request a Copilot review on
+        type: number
+        required: true
 
 jobs:
   copilot-review:
@@ -19,5 +24,9 @@ jobs:
     # default workflow token is read-only, so the caller must grant it explicitly.
     permissions:
       pull-requests: write
+    with:
+      # fromJSON, because a dispatch input reaches the call as text, and the shared workflow's
+      # number input refuses text before any job starts.
+      pull-request: ${{ fromJSON(inputs.pull-request) }}
     secrets:
       RELEASE_PAT: ${{ secrets.RELEASE_PAT }}
