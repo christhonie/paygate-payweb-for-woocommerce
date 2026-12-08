@@ -320,4 +320,40 @@ final class RedirectHandlerTest extends TestCase
         self::assertCount(1, $successNotes);
         self::assertStringStartsWith('Response via Notify', array_values($successNotes)[0]);
     }
+
+    /**
+     * PR 7 review: a decline settles one pay request only. With another recorded, the order stays
+     * Pending for the cron, and the buyer goes back to the pay page, not to the cancel link
+     * (following which cancels a pending order).
+     */
+    public function testADeclineLeavesAnOrderWithAnotherPayRequestPending(): void
+    {
+        $order = World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $order->meta[WC_Gateway_PayGate_Rules::PAY_REQUESTS_META] = [
+            ['id' => 'EARLIER', 'amount' => '25000', 'reference' => 'r', 'at' => 1, 'response' => ['PAY_REQUEST_ID' => 'EARLIER']],
+            ['id' => self::PAY_REQUEST_ID, 'amount' => '25000', 'reference' => 'r', 'at' => 2, 'response' => ['PAY_REQUEST_ID' => self::PAY_REQUEST_ID]],
+        ];
+        $portal = TestablePortal::create();
+        $portal->queryResponse = self::query('2');
+
+        $this->redirect($portal, '2');
+
+        self::assertSame('pending', $order->get_status());
+        self::assertSame([], $order->statusHistory);
+        self::assertStringContainsString('other pay requests (EARLIER)', end($order->notes));
+        self::assertSame([$order->get_checkout_payment_url()], World::$redirects);
+    }
+
+    public function testADeclineFailsAnOrderWithOnlyThatPayRequestAndOffersTheCancelLink(): void
+    {
+        $order = World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $order->notes[] = 'Initiate on Payfast Gateway started. Pay Request Id: ' . self::PAY_REQUEST_ID;
+        $portal = TestablePortal::create();
+        $portal->queryResponse = self::query('2');
+
+        $this->redirect($portal, '2');
+
+        self::assertSame('failed', $order->get_status());
+        self::assertSame([$order->get_cancel_order_url()], World::$redirects);
+    }
 }

@@ -209,4 +209,16 @@ final class NotifyHandlerTest extends TestCase
         self::assertSame([], $paid->statusHistory);
         self::assertSame('completed', $paid->get_status());
     }
+
+    /** PR 7 review: a declined notify for one of several pay requests leaves the order Pending. */
+    public function testADeclinedNotifyLeavesAnOrderWithAnotherPayRequestPending(): void
+    {
+        $order = World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $order->notes[] = 'Initiate on Payfast Gateway started. Pay Request Id: EARLIER';
+
+        $this->notify(TestablePortal::create(), self::payload('2'));
+
+        self::assertSame('pending', $order->get_status());
+        self::assertStringContainsString('other pay requests (EARLIER)', end($order->notes));
+    }
 }

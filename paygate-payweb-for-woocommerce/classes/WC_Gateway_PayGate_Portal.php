@@ -822,7 +822,8 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
     {
         $this->failUnpaidOrder(
             $order,
-            'Response via ' . $this->pathName($source) . ': User cancelled transaction' . self::PAY_REQUEST_ID_TEXT . esc_html($pay_request_id) . self::BR
+            'Response via ' . $this->pathName($source) . ': User cancelled transaction' . self::PAY_REQUEST_ID_TEXT . esc_html($pay_request_id) . self::BR,
+            (string)$pay_request_id
         );
     }
 
@@ -837,7 +838,8 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
     {
         $this->failUnpaidOrder(
             $order,
-            'Response via ' . $this->pathName($source) . ', RESULT_DESC: ' . esc_html($result_desc) . self::PAY_REQUEST_ID_TEXT . esc_html($pay_request_id) . self::BR
+            'Response via ' . $this->pathName($source) . ', RESULT_DESC: ' . esc_html($result_desc) . self::PAY_REQUEST_ID_TEXT . esc_html($pay_request_id) . self::BR,
+            (string)$pay_request_id
         );
     }
 
@@ -846,11 +848,31 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
      * left as it is, and the buyer goes to the order-received page instead: the cancel link
      * would let WooCommerce cancel it.
      */
-    private function failUnpaidOrder($order, string $note): void
+    /**
+     * Fail an unpaid order on a declined or cancelled pay request, from the redirect or notify.
+     *
+     * When the order holds other pay requests, this answer settles only one of them: another may
+     * still be open in a second tab, or approved without its notify having arrived (PR 7 review).
+     * The order is then left Pending, which keeps it in the cron's sweep, and the cron decides
+     * across all of them. The buyer is sent back to the pay page rather than to the cancel link,
+     * because following that link cancels a pending order.
+     */
+    private function failUnpaidOrder($order, string $note, string $payRequestId): void
     {
         if ($order->is_paid()) {
             $order->add_order_note($note . 'Ignored: the order is already paid.' . self::BR);
             $this->redirectAfterOrder($this->get_return_url($order));
+
+            return;
+        }
+
+        $others = array_diff(self::orderPayRequestIds($order), [$payRequestId]);
+        if ($others !== []) {
+            $order->add_order_note(
+                $note . 'Order status unchanged: the order has other pay requests (' . esc_html(implode(', ', $others)) . '), which the PayWeb query will check.' . self::BR
+            );
+            $this->custom_print_notices();
+            $this->redirectAfterOrder($order->get_checkout_payment_url());
 
             return;
         }
