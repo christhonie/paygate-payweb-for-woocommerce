@@ -15,9 +15,15 @@
   order is completed by any approved pay request, and failed only when every one has a definite
   unsuccessful answer. Orders started before this release are queried by the pay request ids in
   their notes.
+- Reuse also requires the same payment choices (payment method, saving the card, which saved
+  card), since PayGate receives them when the pay request starts.
+- A declined or cancelled redirect or notify fails the order only when it is the order's only pay
+  request. With others, the order stays Pending and the cron decides across all of them; the
+  cron fails it only when every pay request the order holds at that moment has failed.
 - Notify and the redirect take a per-order database lock around the re-read, the paid check and
   the write, so arriving together they complete the order once, with one success note and one set
-  of order emails.
+  of order emails. The pay page starts and records a pay request under the same lock, so two
+  renders at once start one pay request.
 - The cron no longer stops its sweep at the first order with no pay request; it skips that order.
 - A failure to start a payment shows the buyer a plain message, and the exception text goes to
   the log. A typo (`catch (Exceptione`) meant such exceptions were not caught at all.
