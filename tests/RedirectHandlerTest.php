@@ -268,4 +268,56 @@ final class RedirectHandlerTest extends TestCase
         self::assertSame([self::ORDER_ID], World::$cacheCleared);
         self::assertSame(['https://shop.test/checkout/order-received/691/?key=wc_order_691'], World::$redirects);
     }
+
+    /**
+     * ADO #1614: the re-read, the paid check and the write are taken under the order's lock,
+     * so that notify cannot pay the order in between.
+     */
+    public function testApprovalIsDecidedAndWrittenUnderTheOrderLock(): void
+    {
+        World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $portal = TestablePortal::create();
+        $portal->queryResponse = self::query('1');
+
+        $this->redirect($portal, '1');
+
+        self::assertSame(['lock', 'read', 'write:pending->processing', 'unlock'], World::$events);
+    }
+
+    /**
+     * ADO #1614, acceptance: notify and redirect arriving together complete the order once,
+     * with one success note and so one set of order emails (wpcycling.com order 41203).
+     * Here notify runs to completion while the redirect's PayWeb query is in flight.
+     */
+    public function testNotifyAndRedirectTogetherCompleteTheOrderOnce(): void
+    {
+        $order  = World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $portal = TestablePortal::create();
+        $portal->queryResponse = self::query('1');
+        $portal->onQuery = static function () use ($portal) {
+            $notify = [
+                'PAYGATE_ID'         => TestablePortal::MERCHANT_ID,
+                'PAY_REQUEST_ID'     => self::PAY_REQUEST_ID,
+                'REFERENCE'          => self::ORDER_ID . '-' . self::ORDER_ID,
+                'TRANSACTION_STATUS' => '1',
+                'RESULT_CODE'        => '990017',
+                'AUTH_CODE'          => '5T8A0Z',
+                'CURRENCY'           => 'ZAR',
+                'AMOUNT'             => '25000',
+                'RESULT_DESC'        => 'Auth Done',
+                'TRANSACTION_ID'     => '655927600',
+            ];
+            $notify['CHECKSUM'] = md5(implode('', $notify) . TestablePortal::KEY);
+            $_POST = wp_magic_quotes_post($notify);
+            $portal->run(fn() => $portal->check_paygate_notify_response());
+        };
+
+        $this->redirect($portal, '1');
+
+        self::assertSame('processing', $order->get_status());
+        self::assertSame(['pending->processing'], $order->statusHistory, 'payment_complete ran once');
+        $successNotes = array_filter($order->notes, static fn($n) => str_contains($n, 'Transaction successful'));
+        self::assertCount(1, $successNotes);
+        self::assertStringStartsWith('Response via Notify', array_values($successNotes)[0]);
+    }
 }

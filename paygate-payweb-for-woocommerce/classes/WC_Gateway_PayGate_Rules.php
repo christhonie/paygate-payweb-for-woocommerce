@@ -21,10 +21,24 @@ class WC_Gateway_PayGate_Rules
     const STATUS_RECEIVED_BY_PAYGATE = 5;
     const STATUS_SETTLEMENT_VOIDED = 7;
 
-    /** Decisions returned by decide(). */
+    /** Decisions returned by decide() and decideAcross(). */
     const COMPLETE = 'complete';
     const FAIL     = 'fail';
     const LEAVE    = 'leave';
+
+    /** Order meta holding every pay request started for the order (ADO #1614). */
+    const PAY_REQUESTS_META = '_paygate_pay_requests';
+
+    /**
+     * How long a pay request may be reused on a re-render of the pay page.
+     *
+     * PayGate does not document how long a pay request stays usable. On wpcycling.com,
+     * 6,134 of 6,140 payments between 2021 and 2026 completed within 30 minutes of their
+     * pay request being started, and 6,110 within 15. None completed between 30 and 60.
+     * Fifteen minutes keeps reuse well inside what has been seen to work; past it a new
+     * pay request is started, which is what every render did before.
+     */
+    const REUSE_MAX_AGE_SECONDS = 900;
 
     /**
      * Notify fields in the order PayGate documents them. The checksum is the MD5 of the
@@ -178,5 +192,145 @@ class WC_Gateway_PayGate_Rules
         }
 
         return md5($source . $encryptionKey);
+    }
+
+    /**
+     * Record a pay request just started for an order. Kept with the amount and reference it
+     * was started for, and when, so that a later render can tell whether it still fits.
+     *
+     * @param mixed $recorded the order's current PAY_REQUESTS_META value
+     * @param array $initiateResponse the parsed initiate response (PAYGATE_ID, PAY_REQUEST_ID, REFERENCE, CHECKSUM)
+     * @return list<array{id: string, amount: string, reference: string, at: int, response: array}>
+     */
+    public static function recordPayRequest($recorded, array $initiateResponse, string $amount, string $reference, int $now): array
+    {
+        $list   = self::recordedList($recorded);
+        $list[] = [
+            'id'        => (string)($initiateResponse['PAY_REQUEST_ID'] ?? ''),
+            'amount'    => $amount,
+            'reference' => $reference,
+            'at'        => $now,
+            'response'  => $initiateResponse,
+        ];
+
+        return $list;
+    }
+
+    /**
+     * The pay request a re-render of the pay page may reuse, or null when a new one is needed.
+     *
+     * Only the latest one is a candidate, and only while it was started for the same amount
+     * and reference and is younger than REUSE_MAX_AGE_SECONDS. Whether PayGate still regards
+     * it as open is for the caller to ask PayWeb; this says only whether it is worth asking.
+     *
+     * @param mixed $recorded the order's PAY_REQUESTS_META value
+     */
+    public static function reusablePayRequest($recorded, string $amount, string $reference, int $now): ?array
+    {
+        $list = self::recordedList($recorded);
+        if ($list === []) {
+            return null;
+        }
+        $latest = $list[count($list) - 1];
+        if ($latest['id'] === '' || empty($latest['response'])) {
+            return null;
+        }
+        if ($latest['amount'] !== $amount || $latest['reference'] !== $reference) {
+            return null;
+        }
+        $age = $now - (int)$latest['at'];
+        if ($age < 0 || $age > self::REUSE_MAX_AGE_SECONDS) {
+            return null;
+        }
+
+        return $latest;
+    }
+
+    /**
+     * Every pay request id known for an order, newest first, without repeats: those recorded in
+     * order meta, then those named in "Pay Request Id:" order notes, which is all an order
+     * started before ADO #1614 has.
+     *
+     * @param mixed $recorded the order's PAY_REQUESTS_META value
+     * @param iterable<string> $noteTexts the order's note texts, in any order
+     * @return list<string>
+     */
+    public static function payRequestIds($recorded, iterable $noteTexts): array
+    {
+        $ids = [];
+        foreach (array_reverse(self::recordedList($recorded)) as $entry) {
+            $ids[] = $entry['id'];
+        }
+        foreach ($noteTexts as $text) {
+            if (strpos((string)$text, 'Pay Request Id:') !== false
+                && preg_match('/Pay Request Id: ([\dA-Z\-]+)/', (string)$text, $match)) {
+                $ids[] = $match[1];
+            }
+        }
+
+        return array_values(array_unique(array_filter($ids, static fn($id) => $id !== '')));
+    }
+
+    /**
+     * What the PayWeb answers for every pay request of one order may do to it (ADO #1614).
+     *
+     * The order is completed with whichever pay request was approved. It is failed only when
+     * every pay request has a definite unsuccessful answer: declined, cancelled or cancelled by
+     * the buyer. Anything else, including "not done" while the buyer is still on the PayGate
+     * page and a query that gave no answer, leaves it as it is. A paid order is never moved.
+     *
+     * @param list<array{payRequestId: string, status: mixed, transactionId?: string}> $answers
+     * @return array{action: string, payRequestId?: string, transactionId?: string}
+     */
+    public static function decideAcross(bool $orderIsPaid, array $answers): array
+    {
+        if ($orderIsPaid || $answers === []) {
+            return ['action' => self::LEAVE];
+        }
+
+        foreach ($answers as $answer) {
+            if (is_numeric($answer['status'] ?? null) && (int)$answer['status'] === self::STATUS_APPROVED) {
+                return [
+                    'action'        => self::COMPLETE,
+                    'payRequestId'  => (string)$answer['payRequestId'],
+                    'transactionId' => (string)($answer['transactionId'] ?? ''),
+                ];
+            }
+        }
+
+        foreach ($answers as $answer) {
+            if (self::decide(false, $answer['status'] ?? null) !== self::FAIL) {
+                return ['action' => self::LEAVE];
+            }
+        }
+
+        return ['action' => self::FAIL];
+    }
+
+    /**
+     * The recorded pay requests as a list, whatever shape the meta came back in.
+     *
+     * @param mixed $recorded
+     * @return list<array{id: string, amount: string, reference: string, at: int, response: array}>
+     */
+    private static function recordedList($recorded): array
+    {
+        if (!is_array($recorded)) {
+            return [];
+        }
+        $list = [];
+        foreach ($recorded as $entry) {
+            if (is_array($entry) && isset($entry['id'])) {
+                $list[] = [
+                    'id'        => (string)$entry['id'],
+                    'amount'    => (string)($entry['amount'] ?? ''),
+                    'reference' => (string)($entry['reference'] ?? ''),
+                    'at'        => (int)($entry['at'] ?? 0),
+                    'response'  => is_array($entry['response'] ?? null) ? $entry['response'] : [],
+                ];
+            }
+        }
+
+        return $list;
     }
 }

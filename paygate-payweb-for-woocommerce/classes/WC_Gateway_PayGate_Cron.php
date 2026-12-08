@@ -64,24 +64,45 @@ class WC_Gateway_PayGate_Cron extends WC_Gateway_PayGate
             $orderId = $order->get_id();
             self::isOrderValid($logging, $logger, $order);
 
-            $notes = self::getOrderNotes($orderId);
-
-            $payRequestId = WC_Gateway_PayGate_Portal::getPayRequestIdNotes($notes);
-            $logging ? $logger->add('payfast-gateway-site-cron', 'PayRequestId: ' . $payRequestId) : '';
-
-            if ($payRequestId == '') {
-                break;
+            $text = self::queryOrder($gwp, $order, 'PayWeb Cron');
+            if ($text === null) {
+                // Nothing to query for this order; the orders after it are still checked.
+                $logging ? $logger->add('payfast-gateway-site-cron', 'No pay request recorded for order ' . $orderId) : '';
+                continue;
             }
 
-            $response          = $gwp->paywebQuery($payRequestId, $order);
-            $transactionStatus = $gwp->paywebQueryStatus($response);
-            $responseText      = $gwp->paywebQueryText($response, $payRequestId);
-
-            $logging ? $logger->add('payfast-gateway-site-cron', 'Response Text: ' . $responseText) : '';
-
-            $responseText = self::updateOrderStatus($transactionStatus, $order, $responseText);
-            $order->add_order_note('Queried by cron at ' . gmdate('Y-m-d H:i') . '<br>Response: <br>' . $responseText);
+            $logging ? $logger->add('payfast-gateway-site-cron', 'Response Text: ' . $text) : '';
+            $order->add_order_note('Queried by cron at ' . gmdate('Y-m-d H:i') . '<br>Response: <br>' . $text);
         }
+    }
+
+    /**
+     * Query PayWeb for every pay request recorded for an order and apply the answers
+     * (ADO #1614). Before this, only the oldest pay request was queried, so an order paid on a
+     * later one was reported as the abandoned first.
+     *
+     * @return string|null the response text, or null when the order has no pay request to query
+     */
+    public static function queryOrder($gwp, $order, string $who): ?string
+    {
+        $payRequestIds = self::orderPayRequestIds($order);
+        if ($payRequestIds === []) {
+            return null;
+        }
+
+        $answers = [];
+        $texts   = [];
+        foreach ($payRequestIds as $payRequestId) {
+            $response  = $gwp->paywebQuery($payRequestId, $order);
+            $answers[] = [
+                'payRequestId'  => $payRequestId,
+                'status'        => $gwp->paywebQueryStatus($response),
+                'transactionId' => (string)($response[self::TRANSACTION_ID] ?? ''),
+            ];
+            $texts[]   = $gwp->paywebQueryText($response, $payRequestId);
+        }
+
+        return self::applyQueryAnswers($order, $answers, implode('<br><br>', $texts), $who);
     }
 
     /**
@@ -97,39 +118,6 @@ class WC_Gateway_PayGate_Cron extends WC_Gateway_PayGate
         }
 
         return $logging;
-    }
-
-    /**
-     * @param string $transactionStatus
-     * @param mixed $order
-     * @param string $responseText
-     *
-     * @return string
-     */
-    public static function updateOrderStatus(string $transactionStatus, mixed $order, string $responseText): string
-    {
-        // Re-read after the PayWeb query: the order list was loaded before the cron started its
-        // queries, and notify may have paid this order meanwhile.
-        $order = self::freshOrder($order->get_id());
-        if (!$order) {
-            return $responseText . '<br>Order not found; status unchanged by PayWeb Cron';
-        }
-
-        // A paid order is never moved to Failed, Pending or Cancelled.
-        if ($order->is_paid()) {
-            return $responseText . '<br>Order already paid; status unchanged by PayWeb Cron';
-        }
-
-        if ((int)$transactionStatus === 1) {
-            $order->update_status(self::PROCESSING);
-            $responseText .= "<br>Order set to \"Processing\" by PayWeb Cron";
-        } else {
-            if (!$order->has_status(self::FAILED)) {
-                $order->update_status(self::FAILED);
-            }
-        }
-
-        return $responseText;
     }
 
     /**

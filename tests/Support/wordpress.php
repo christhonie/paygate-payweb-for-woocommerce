@@ -94,9 +94,55 @@ function wp_magic_quotes_post(array $fields): array
 function clean_post_cache($post)
 {
     World::$cacheCleared[] = (int)$post;
+    World::$events[]       = 'read';
 }
 
 function esc_html__($text, $domain = 'default')
 {
     return esc_html($text);
+}
+
+function wp_cache_get($key, $group = '')
+{
+    return World::$cache[$key] ?? false;
+}
+
+function wp_cache_set($key, $data, $group = '', $expire = 0)
+{
+    World::$cache[$key] = $data;
+
+    return true;
+}
+
+/** Notes newest first, as WooCommerce returns them. */
+function wc_get_order_notes($args)
+{
+    $order = World::$orders[(int)($args['order_id'] ?? 0)] ?? null;
+    if ($order === null) {
+        return [];
+    }
+
+    return array_map(static fn($text) => (object)['content' => $text], array_reverse($order->notes));
+}
+
+function is_wp_error($thing): bool
+{
+    return $thing instanceof WP_Error;
+}
+
+class WP_Error
+{
+    public function __construct(public string $code = '', public string $message = '')
+    {
+    }
+
+    public function get_error_message(): string
+    {
+        return $this->message;
+    }
+
+    public function get_error_code(): string
+    {
+        return $this->code;
+    }
 }
