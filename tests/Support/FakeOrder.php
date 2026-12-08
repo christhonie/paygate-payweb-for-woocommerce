@@ -84,6 +84,7 @@ final class FakeOrder extends WC_Order
     public function save(): int
     {
         $this->saves++;
+        World::$events[] = 'save';
 
         return $this->id;
     }

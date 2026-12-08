@@ -32,80 +32,90 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
      * reports it "not done". If PayWeb reports it approved, the order is completed rather than
      * the buyer being offered a second payment.
      *
-     * An order that is already paid is never initiated and its status is not touched.
+     * An order that is already paid is never initiated and its status is not touched. The
+     * decision, the initiate and the record are taken under the order's lock.
      *
      * @return array|WP_Error the parsed initiate response (PAYGATE_ID, PAY_REQUEST_ID, REFERENCE, CHECKSUM)
      */
     public function payRequestFor($order_id)
     {
-        $order = wc_get_order($order_id);
-        if (!$order) {
-            return new WP_Error('paygate-error', __('We could not find this order.', 'paygate-payweb-for-woocommerce'));
-        }
-        if ($order->is_paid()) {
-            return $this->alreadyPaid();
-        }
-
-        $amount    = number_format((float)$order->get_total(), 2, '', '');
-        $reference = $this->getOrderReference($order);
-        $choices   = $this->paymentChoices();
-        $candidate = WC_Gateway_PayGate_Rules::reusablePayRequest(
-            $order->get_meta(WC_Gateway_PayGate_Rules::PAY_REQUESTS_META, true),
-            $amount,
-            $reference,
-            time(),
-            $choices
-        );
-
-        if ($candidate !== null) {
-            $answer = $this->paywebQuery($candidate['id'], $order);
-            // Read raw: paywebQueryStatus() reports "0", not done, as 'Null' because it tests empty().
-            $status = is_array($answer) ? ($answer[self::TRANSACTION_STATUS] ?? null) : null;
-            if (is_numeric($status) && (int)$status === WC_Gateway_PayGate_Rules::STATUS_NOT_DONE) {
-                if ($wcsession = WC()->session) {
-                    $wcsession->set('PARSED_RESPONSE', $candidate['response']);
-                }
-                $order->add_order_note('Pay page shown again; reusing Pay Request Id: ' . esc_html($candidate['id']));
-
-                return $candidate['response'];
+        // Under the order's lock, from the fresh read through the record (PR 7 review): two
+        // renders at once would otherwise both start a pay request and overwrite each other's
+        // record, and notify could pay the order between the read and initiate's status write.
+        // The lock is held across the PayWeb calls; a handler that waits more than ten seconds
+        // for it runs anyway (see withOrderLock).
+        return self::withOrderLock((int)$order_id, function () use ($order_id) {
+            // Read from storage under the lock: notify may have paid the order, or another render
+            // recorded a pay request, while this request waited.
+            $order = self::freshOrder((int)$order_id);
+            if (!$order) {
+                return new WP_Error('paygate-error', __('We could not find this order.', 'paygate-payweb-for-woocommerce'));
             }
-            if (is_numeric($status) && (int)$status === WC_Gateway_PayGate_Rules::STATUS_APPROVED) {
-                self::applyQueryAnswers(
-                    $order,
-                    [[
-                        'payRequestId'  => $candidate['id'],
-                        'status'        => $status,
-                        'transactionId' => (string)($answer[self::TRANSACTION_ID] ?? ''),
-                    ]],
-                    '',
-                    'the pay page'
-                );
-
+            if ($order->is_paid()) {
                 return $this->alreadyPaid();
             }
-        }
 
-        $parsed_response = $this->initiate_transaction($order_id);
-        if (is_wp_error($parsed_response) || !is_array($parsed_response) || empty($parsed_response[self::PAY_REQUEST_ID])) {
-            return $parsed_response;
-        }
-
-        // Re-read: initiate_transaction wrote a note and the status through its own copy.
-        $order = self::freshOrder((int)$order_id) ?: $order;
-        $order->update_meta_data(
-            WC_Gateway_PayGate_Rules::PAY_REQUESTS_META,
-            WC_Gateway_PayGate_Rules::recordPayRequest(
+            $amount    = number_format((float)$order->get_total(), 2, '', '');
+            $reference = $this->getOrderReference($order);
+            $choices   = $this->paymentChoices();
+            $candidate = WC_Gateway_PayGate_Rules::reusablePayRequest(
                 $order->get_meta(WC_Gateway_PayGate_Rules::PAY_REQUESTS_META, true),
-                $parsed_response,
                 $amount,
                 $reference,
                 time(),
                 $choices
-            )
-        );
-        $order->save();
+            );
 
-        return $parsed_response;
+            if ($candidate !== null) {
+                $answer = $this->paywebQuery($candidate['id'], $order);
+                // Read raw: paywebQueryStatus() reports "0", not done, as 'Null' because it tests empty().
+                $status = is_array($answer) ? ($answer[self::TRANSACTION_STATUS] ?? null) : null;
+                if (is_numeric($status) && (int)$status === WC_Gateway_PayGate_Rules::STATUS_NOT_DONE) {
+                    if ($wcsession = WC()->session) {
+                        $wcsession->set('PARSED_RESPONSE', $candidate['response']);
+                    }
+                    $order->add_order_note('Pay page shown again; reusing Pay Request Id: ' . esc_html($candidate['id']));
+
+                    return $candidate['response'];
+                }
+                if (is_numeric($status) && (int)$status === WC_Gateway_PayGate_Rules::STATUS_APPROVED) {
+                    self::applyQueryAnswers(
+                        $order,
+                        [[
+                            'payRequestId'  => $candidate['id'],
+                            'status'        => $status,
+                            'transactionId' => (string)($answer[self::TRANSACTION_ID] ?? ''),
+                        ]],
+                        '',
+                        'the pay page'
+                    );
+
+                    return $this->alreadyPaid();
+                }
+            }
+
+            $parsed_response = $this->initiate_transaction($order_id);
+            if (is_wp_error($parsed_response) || !is_array($parsed_response) || empty($parsed_response[self::PAY_REQUEST_ID])) {
+                return $parsed_response;
+            }
+
+            // Re-read: initiate_transaction wrote a note and the status through its own copy.
+            $order = self::freshOrder((int)$order_id) ?: $order;
+            $order->update_meta_data(
+                WC_Gateway_PayGate_Rules::PAY_REQUESTS_META,
+                WC_Gateway_PayGate_Rules::recordPayRequest(
+                    $order->get_meta(WC_Gateway_PayGate_Rules::PAY_REQUESTS_META, true),
+                    $parsed_response,
+                    $amount,
+                    $reference,
+                    time(),
+                    $choices
+                )
+            );
+            $order->save();
+
+            return $parsed_response;
+        });
     }
 
     /**

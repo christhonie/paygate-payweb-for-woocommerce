@@ -184,4 +184,69 @@ final class PayRequestReuseTest extends TestCase
 
         self::assertSame('PR-1', $portal->payRequestFor(self::ORDER_ID)['PAY_REQUEST_ID']);
     }
+
+    /** PR 7 review: the fresh read, the initiate and the record all happen under the order's lock. */
+    public function testThePayRequestIsStartedAndRecordedUnderTheOrderLock(): void
+    {
+        World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $portal = TestablePortal::create();
+
+        $portal->payRequestFor(self::ORDER_ID);
+
+        self::assertSame('lock', World::$events[0]);
+        self::assertSame('read', World::$events[1]);
+        self::assertSame(['save', 'unlock'], array_slice(World::$events, -2));
+        self::assertSame(1, count(array_keys(World::$events, 'unlock')));
+    }
+
+    /** PR 7 review: an order paid by notify while the pay page waited for the lock is not initiated. */
+    public function testAnOrderPaidWhileWaitingForTheLockIsNotInitiated(): void
+    {
+        World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $paid = FakeOrder::paid(self::ORDER_ID);
+        $GLOBALS['wpdb'] = new class ($paid) {
+            public string $dbname = 'shop';
+            public string $prefix = 'wp_';
+
+            public function __construct(private FakeOrder $paid)
+            {
+            }
+
+            public function prepare($q, ...$a): string
+            {
+                return vsprintf(str_replace(['%s', '%d'], ["'%s'", '%d'], $q), $a);
+            }
+
+            public function get_var($q)
+            {
+                if (str_starts_with($q, 'SELECT GET_LOCK')) {
+                    World::$orders[$this->paid->get_id()] = $this->paid;
+                }
+
+                return '1';
+            }
+        };
+        $portal = TestablePortal::create();
+
+        $result = $portal->payRequestFor(self::ORDER_ID);
+
+        self::assertInstanceOf(WP_Error::class, $result);
+        self::assertSame([], $portal->initiated);
+        self::assertSame([], $paid->statusHistory);
+    }
+
+    /** PR 7 review: a second render after the first has recorded its pay request reuses it. */
+    public function testARenderWaitingBehindAnotherReusesItsPayRequest(): void
+    {
+        World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $first  = TestablePortal::create();
+        $second = TestablePortal::create();
+        $second->answersById['PR-1'] = self::answer('0');
+
+        $first->payRequestFor(self::ORDER_ID);
+        $again = $second->payRequestFor(self::ORDER_ID);
+
+        self::assertSame('PR-1', $again['PAY_REQUEST_ID']);
+        self::assertSame([], $second->initiated);
+    }
 }

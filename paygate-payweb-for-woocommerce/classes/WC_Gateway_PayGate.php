@@ -1375,6 +1375,10 @@ class WC_Gateway_PayGate extends WC_Payment_Gateway
      * taken within ten seconds, $critical runs anyway: an order left unprocessed is worse than the
      * race the lock narrows, and every handler still re-reads before it writes.
      *
+     * The lock may be taken again inside $critical, as the pay page does when an approved pay
+     * request completes the order: since MySQL 5.7 GET_LOCK is re-entrant within a connection,
+     * and each RELEASE_LOCK undoes one GET_LOCK.
+     *
      * @return mixed whatever $critical returns
      */
     public static function withOrderLock(int $orderId, callable $critical)
