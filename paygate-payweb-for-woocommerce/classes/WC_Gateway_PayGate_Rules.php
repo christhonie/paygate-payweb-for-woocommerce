@@ -200,9 +200,10 @@ class WC_Gateway_PayGate_Rules
      *
      * @param mixed $recorded the order's current PAY_REQUESTS_META value
      * @param array $initiateResponse the parsed initiate response (PAYGATE_ID, PAY_REQUEST_ID, REFERENCE, CHECKSUM)
-     * @return list<array{id: string, amount: string, reference: string, at: int, response: array}>
+     * @param string $choices a fingerprint of the buyer's payment method and saved-card choices
+     * @return list<array{id: string, amount: string, reference: string, at: int, response: array, choices: string}>
      */
-    public static function recordPayRequest($recorded, array $initiateResponse, string $amount, string $reference, int $now): array
+    public static function recordPayRequest($recorded, array $initiateResponse, string $amount, string $reference, int $now, string $choices = ''): array
     {
         $list   = self::recordedList($recorded);
         $list[] = [
@@ -211,6 +212,7 @@ class WC_Gateway_PayGate_Rules
             'reference' => $reference,
             'at'        => $now,
             'response'  => $initiateResponse,
+            'choices'   => $choices,
         ];
 
         return $list;
@@ -219,13 +221,15 @@ class WC_Gateway_PayGate_Rules
     /**
      * The pay request a re-render of the pay page may reuse, or null when a new one is needed.
      *
-     * Only the latest one is a candidate, and only while it was started for the same amount
-     * and reference and is younger than REUSE_MAX_AGE_SECONDS. Whether PayGate still regards
+     * Only the latest one is a candidate, and only while it was started for the same amount,
+     * reference and payment choices and is younger than REUSE_MAX_AGE_SECONDS. The choices
+     * (payment method, saved card, whether to save the card) are sent to PayGate when the pay
+     * request starts, so a buyer who goes back and picks another needs a new one. Whether PayGate still regards
      * it as open is for the caller to ask PayWeb; this says only whether it is worth asking.
      *
      * @param mixed $recorded the order's PAY_REQUESTS_META value
      */
-    public static function reusablePayRequest($recorded, string $amount, string $reference, int $now): ?array
+    public static function reusablePayRequest($recorded, string $amount, string $reference, int $now, string $choices = ''): ?array
     {
         $list = self::recordedList($recorded);
         if ($list === []) {
@@ -235,7 +239,7 @@ class WC_Gateway_PayGate_Rules
         if ($latest['id'] === '' || empty($latest['response'])) {
             return null;
         }
-        if ($latest['amount'] !== $amount || $latest['reference'] !== $reference) {
+        if ($latest['amount'] !== $amount || $latest['reference'] !== $reference || $latest['choices'] !== $choices) {
             return null;
         }
         $age = $now - (int)$latest['at'];
@@ -327,6 +331,7 @@ class WC_Gateway_PayGate_Rules
                     'reference' => (string)($entry['reference'] ?? ''),
                     'at'        => (int)($entry['at'] ?? 0),
                     'response'  => is_array($entry['response'] ?? null) ? $entry['response'] : [],
+                    'choices'   => (string)($entry['choices'] ?? ''),
                 ];
             }
         }

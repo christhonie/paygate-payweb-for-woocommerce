@@ -48,11 +48,13 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
 
         $amount    = number_format((float)$order->get_total(), 2, '', '');
         $reference = $this->getOrderReference($order);
+        $choices   = $this->paymentChoices();
         $candidate = WC_Gateway_PayGate_Rules::reusablePayRequest(
             $order->get_meta(WC_Gateway_PayGate_Rules::PAY_REQUESTS_META, true),
             $amount,
             $reference,
-            time()
+            time(),
+            $choices
         );
 
         if ($candidate !== null) {
@@ -97,12 +99,32 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
                 $parsed_response,
                 $amount,
                 $reference,
-                time()
+                time(),
+                $choices
             )
         );
         $order->save();
 
         return $parsed_response;
+    }
+
+    /**
+     * A fingerprint of the buyer's choices that initiate_transaction() sends to PayGate: the
+     * payment method, whether to save the card, and which saved card. These are the inputs it
+     * reads from the session and the store's vault setting, not the fields it derives from them,
+     * so any change of choice starts a new pay request.
+     */
+    protected function paymentChoices(): string
+    {
+        $session = WC()->session;
+        $read    = static fn(string $key) => $session ? $session->get($key) : null;
+
+        return md5((string)wp_json_encode([
+            'method'   => $read(self::SUB_PAYMENT_METHOD),
+            'newCard'  => $read(self::NEW_PAYMENT_METHOD_SESSION),
+            'token'    => $read('wc-' . $this->id . self::PAYMENT_TOKEN),
+            'payVault' => $this->payVault,
+        ]));
     }
 
     private function alreadyPaid(): WP_Error

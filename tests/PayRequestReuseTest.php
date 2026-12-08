@@ -146,4 +146,42 @@ final class PayRequestReuseTest extends TestCase
 
         self::assertSame('We could not start your payment. Please try again.', $page);
     }
+
+    /** @return array<string, array{string, mixed}> */
+    public static function paymentChoices(): array
+    {
+        return [
+            'another payment method' => ['sub_payment_method', 'EW-ZAPPER'],
+            'save the card'          => ['wc-paygate-new-payment-method', 'true'],
+            'another saved card'     => ['wc-paygate-payment-token', '17'],
+        ];
+    }
+
+    /** PR 7 review: the buyer's choices are sent at initiate, so changing one needs a new pay request. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('paymentChoices')]
+    public function testChangingAPaymentChoiceStartsANewPayRequest(string $key, $value): void
+    {
+        World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        WC()->session = new FakeSession(['sub_payment_method' => 'CC', 'wc-paygate-payment-token' => '12']);
+        $portal = TestablePortal::create();
+        $portal->payRequestFor(self::ORDER_ID);
+        $portal->answersById['PR-1'] = self::answer('0');
+
+        WC()->session->set($key, $value);
+        $again = $portal->payRequestFor(self::ORDER_ID);
+
+        self::assertSame('PR-2', $again['PAY_REQUEST_ID']);
+        self::assertSame([], $portal->queried);
+    }
+
+    public function testTheSameChoicesReuseThePayRequest(): void
+    {
+        World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        WC()->session = new FakeSession(['sub_payment_method' => 'CC', 'wc-paygate-payment-token' => '12']);
+        $portal = TestablePortal::create();
+        $portal->payRequestFor(self::ORDER_ID);
+        $portal->answersById['PR-1'] = self::answer('0');
+
+        self::assertSame('PR-1', $portal->payRequestFor(self::ORDER_ID)['PAY_REQUEST_ID']);
+    }
 }

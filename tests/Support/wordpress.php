@@ -146,3 +146,24 @@ class WP_Error
         return $this->code;
     }
 }
+
+/**
+ * WC_Session stand-in: the buyer's checkout choices.
+ */
+final class FakeSession
+{
+    /** @param array<string, mixed> $values */
+    public function __construct(public array $values = [])
+    {
+    }
+
+    public function get($key, $default = null)
+    {
+        return $this->values[$key] ?? $default;
+    }
+
+    public function set($key, $value): void
+    {
+        $this->values[$key] = $value;
+    }
+}

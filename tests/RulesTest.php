@@ -181,6 +181,14 @@ final class RulesTest extends TestCase
         self::assertNull(WC_Gateway_PayGate_Rules::reusablePayRequest(null, '25000', '1-1', 1001), 'nothing recorded');
     }
 
+    public function testAPayRequestStartedWithOtherPaymentChoicesIsNotReusable(): void
+    {
+        $recorded = WC_Gateway_PayGate_Rules::recordPayRequest(null, ['PAY_REQUEST_ID' => 'A'], '25000', '1-1', 1000, 'card-12');
+
+        self::assertSame('A', WC_Gateway_PayGate_Rules::reusablePayRequest($recorded, '25000', '1-1', 1001, 'card-12')['id']);
+        self::assertNull(WC_Gateway_PayGate_Rules::reusablePayRequest($recorded, '25000', '1-1', 1001, 'card-17'));
+    }
+
     public function testOnlyTheLatestPayRequestIsACandidate(): void
     {
         $recorded = WC_Gateway_PayGate_Rules::recordPayRequest(self::recordedAt(1000), ['PAY_REQUEST_ID' => 'B'], '30000', '1-1', 1000);

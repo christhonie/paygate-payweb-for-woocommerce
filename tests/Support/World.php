@@ -40,6 +40,7 @@ final class World
         $GLOBALS['wpdb']  = new FakeWpdb();
         $_POST            = [];
         $_GET             = [];
+        WC()->session     = null;
     }
 
     public static function addOrder(FakeOrder $order): FakeOrder
