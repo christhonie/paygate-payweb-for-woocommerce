@@ -268,4 +268,92 @@ final class RedirectHandlerTest extends TestCase
         self::assertSame([self::ORDER_ID], World::$cacheCleared);
         self::assertSame(['https://shop.test/checkout/order-received/691/?key=wc_order_691'], World::$redirects);
     }
+
+    /**
+     * ADO #1614: the re-read, the paid check and the write are taken under the order's lock,
+     * so that notify cannot pay the order in between.
+     */
+    public function testApprovalIsDecidedAndWrittenUnderTheOrderLock(): void
+    {
+        World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $portal = TestablePortal::create();
+        $portal->queryResponse = self::query('1');
+
+        $this->redirect($portal, '1');
+
+        self::assertSame(['lock', 'read', 'write:pending->processing', 'unlock'], World::$events);
+    }
+
+    /**
+     * ADO #1614, acceptance: notify and redirect arriving together complete the order once,
+     * with one success note and so one set of order emails (wpcycling.com order 41203).
+     * Here notify runs to completion while the redirect's PayWeb query is in flight.
+     */
+    public function testNotifyAndRedirectTogetherCompleteTheOrderOnce(): void
+    {
+        $order  = World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $portal = TestablePortal::create();
+        $portal->queryResponse = self::query('1');
+        $portal->onQuery = static function () use ($portal) {
+            $notify = [
+                'PAYGATE_ID'         => TestablePortal::MERCHANT_ID,
+                'PAY_REQUEST_ID'     => self::PAY_REQUEST_ID,
+                'REFERENCE'          => self::ORDER_ID . '-' . self::ORDER_ID,
+                'TRANSACTION_STATUS' => '1',
+                'RESULT_CODE'        => '990017',
+                'AUTH_CODE'          => '5T8A0Z',
+                'CURRENCY'           => 'ZAR',
+                'AMOUNT'             => '25000',
+                'RESULT_DESC'        => 'Auth Done',
+                'TRANSACTION_ID'     => '655927600',
+            ];
+            $notify['CHECKSUM'] = md5(implode('', $notify) . TestablePortal::KEY);
+            $_POST = wp_magic_quotes_post($notify);
+            $portal->run(fn() => $portal->check_paygate_notify_response());
+        };
+
+        $this->redirect($portal, '1');
+
+        self::assertSame('processing', $order->get_status());
+        self::assertSame(['pending->processing'], $order->statusHistory, 'payment_complete ran once');
+        $successNotes = array_filter($order->notes, static fn($n) => str_contains($n, 'Transaction successful'));
+        self::assertCount(1, $successNotes);
+        self::assertStringStartsWith('Response via Notify', array_values($successNotes)[0]);
+    }
+
+    /**
+     * PR 7 review: a decline settles one pay request only. With another recorded, the order stays
+     * Pending for the cron, and the buyer goes back to the pay page, not to the cancel link
+     * (following which cancels a pending order).
+     */
+    public function testADeclineLeavesAnOrderWithAnotherPayRequestPending(): void
+    {
+        $order = World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $order->meta[WC_Gateway_PayGate_Rules::PAY_REQUESTS_META] = [
+            ['id' => 'EARLIER', 'amount' => '25000', 'reference' => 'r', 'at' => 1, 'response' => ['PAY_REQUEST_ID' => 'EARLIER']],
+            ['id' => self::PAY_REQUEST_ID, 'amount' => '25000', 'reference' => 'r', 'at' => 2, 'response' => ['PAY_REQUEST_ID' => self::PAY_REQUEST_ID]],
+        ];
+        $portal = TestablePortal::create();
+        $portal->queryResponse = self::query('2');
+
+        $this->redirect($portal, '2');
+
+        self::assertSame('pending', $order->get_status());
+        self::assertSame([], $order->statusHistory);
+        self::assertStringContainsString('other pay requests (EARLIER)', end($order->notes));
+        self::assertSame([$order->get_checkout_payment_url()], World::$redirects);
+    }
+
+    public function testADeclineFailsAnOrderWithOnlyThatPayRequestAndOffersTheCancelLink(): void
+    {
+        $order = World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $order->notes[] = 'Initiate on Payfast Gateway started. Pay Request Id: ' . self::PAY_REQUEST_ID;
+        $portal = TestablePortal::create();
+        $portal->queryResponse = self::query('2');
+
+        $this->redirect($portal, '2');
+
+        self::assertSame('failed', $order->get_status());
+        self::assertSame([$order->get_cancel_order_url()], World::$redirects);
+    }
 }

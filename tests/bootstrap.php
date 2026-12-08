@@ -11,6 +11,9 @@ require __DIR__ . '/../vendor/autoload.php';
 
 define('ABSPATH', __DIR__ . '/');
 
+// The gateway's bundled Payfast library, as the plugin loads it in WordPress.
+require __DIR__ . '/../paygate-payweb-for-woocommerce/vendor/autoload.php';
+
 require __DIR__ . '/Support/World.php';
 require __DIR__ . '/Support/FakeOrder.php';
 require __DIR__ . '/Support/wordpress.php';

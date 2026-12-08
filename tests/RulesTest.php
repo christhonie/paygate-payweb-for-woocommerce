@@ -148,4 +148,97 @@ final class RulesTest extends TestCase
     {
         self::assertSame($expected, WC_Gateway_PayGate_Rules::decide($paid, $status));
     }
+
+    // ADO #1614: pay request reuse and querying every pay request of an order.
+
+    private static function recordedAt(int $at, string $amount = '25000', string $reference = '1-1'): array
+    {
+        return WC_Gateway_PayGate_Rules::recordPayRequest(null, ['PAY_REQUEST_ID' => 'A', 'CHECKSUM' => 'c'], $amount, $reference, $at);
+    }
+
+    public function testRecordingAppendsToWhatIsThere(): void
+    {
+        $list = WC_Gateway_PayGate_Rules::recordPayRequest(self::recordedAt(100), ['PAY_REQUEST_ID' => 'B'], '1', 'r', 200);
+
+        self::assertSame(['A', 'B'], array_column($list, 'id'));
+        self::assertSame(200, $list[1]['at']);
+    }
+
+    public function testRecordingOverUnreadableMetaStartsAFreshList(): void
+    {
+        self::assertCount(1, WC_Gateway_PayGate_Rules::recordPayRequest('', ['PAY_REQUEST_ID' => 'A'], '1', 'r', 1));
+    }
+
+    public function testTheLatestPayRequestIsReusableForTheSameAmountAndReferenceWithinFifteenMinutes(): void
+    {
+        $recorded = self::recordedAt(1000);
+
+        self::assertSame('A', WC_Gateway_PayGate_Rules::reusablePayRequest($recorded, '25000', '1-1', 1000 + 900)['id']);
+        self::assertNull(WC_Gateway_PayGate_Rules::reusablePayRequest($recorded, '25000', '1-1', 1000 + 901), 'too old');
+        self::assertNull(WC_Gateway_PayGate_Rules::reusablePayRequest($recorded, '30000', '1-1', 1001), 'other amount');
+        self::assertNull(WC_Gateway_PayGate_Rules::reusablePayRequest($recorded, '25000', '1-2', 1001), 'other reference');
+        self::assertNull(WC_Gateway_PayGate_Rules::reusablePayRequest($recorded, '25000', '1-1', 999), 'from the future');
+        self::assertNull(WC_Gateway_PayGate_Rules::reusablePayRequest(null, '25000', '1-1', 1001), 'nothing recorded');
+    }
+
+    public function testAPayRequestStartedWithOtherPaymentChoicesIsNotReusable(): void
+    {
+        $recorded = WC_Gateway_PayGate_Rules::recordPayRequest(null, ['PAY_REQUEST_ID' => 'A'], '25000', '1-1', 1000, 'card-12');
+
+        self::assertSame('A', WC_Gateway_PayGate_Rules::reusablePayRequest($recorded, '25000', '1-1', 1001, 'card-12')['id']);
+        self::assertNull(WC_Gateway_PayGate_Rules::reusablePayRequest($recorded, '25000', '1-1', 1001, 'card-17'));
+    }
+
+    public function testOnlyTheLatestPayRequestIsACandidate(): void
+    {
+        $recorded = WC_Gateway_PayGate_Rules::recordPayRequest(self::recordedAt(1000), ['PAY_REQUEST_ID' => 'B'], '30000', '1-1', 1000);
+
+        self::assertNull(WC_Gateway_PayGate_Rules::reusablePayRequest($recorded, '25000', '1-1', 1001));
+    }
+
+    public function testPayRequestIdsComeNewestFirstFromMetaThenNotesWithoutRepeats(): void
+    {
+        $recorded = WC_Gateway_PayGate_Rules::recordPayRequest(self::recordedAt(1), ['PAY_REQUEST_ID' => 'B'], '1', 'r', 2);
+        $notes    = ['Initiate on Payfast Gateway started. Pay Request Id: B', 'Something else', 'Initiate on PayGate started. Pay Request Id: OLD-1'];
+
+        self::assertSame(['B', 'A', 'OLD-1'], WC_Gateway_PayGate_Rules::payRequestIds($recorded, $notes));
+    }
+
+    public function testAnyApprovedPayRequestCompletesTheOrder(): void
+    {
+        $decision = WC_Gateway_PayGate_Rules::decideAcross(false, [
+            ['payRequestId' => 'B', 'status' => '4'],
+            ['payRequestId' => 'A', 'status' => '1', 'transactionId' => 'T-A'],
+        ]);
+
+        self::assertSame(['action' => 'complete', 'payRequestId' => 'A', 'transactionId' => 'T-A'], $decision);
+    }
+
+    public function testTheOrderFailsOnlyWhenEveryPayRequestFailed(): void
+    {
+        self::assertSame('fail', WC_Gateway_PayGate_Rules::decideAcross(false, [
+            ['payRequestId' => 'B', 'status' => '2'], ['payRequestId' => 'A', 'status' => '4'],
+        ])['action']);
+        self::assertSame('leave', WC_Gateway_PayGate_Rules::decideAcross(false, [
+            ['payRequestId' => 'B', 'status' => '2'], ['payRequestId' => 'A', 'status' => '0'],
+        ])['action']);
+        self::assertSame('leave', WC_Gateway_PayGate_Rules::decideAcross(false, [
+            ['payRequestId' => 'B', 'status' => '2'], ['payRequestId' => 'A', 'status' => 'Null'],
+        ])['action']);
+    }
+
+    public function testAPaidOrderOrOneWithNoAnswersIsLeftAlone(): void
+    {
+        self::assertSame('leave', WC_Gateway_PayGate_Rules::decideAcross(true, [['payRequestId' => 'A', 'status' => '1']])['action']);
+        self::assertSame('leave', WC_Gateway_PayGate_Rules::decideAcross(false, [])['action']);
+    }
+
+    public function testTheOrderIsNotFailedWhileAKnownPayRequestHasNoAnswer(): void
+    {
+        $failed = [['payRequestId' => 'B', 'status' => '2'], ['payRequestId' => 'A', 'status' => '4']];
+
+        self::assertSame('leave', WC_Gateway_PayGate_Rules::decideAcross(false, $failed, ['C', 'B', 'A'])['action']);
+        self::assertSame('fail', WC_Gateway_PayGate_Rules::decideAcross(false, $failed, ['B', 'A'])['action']);
+        self::assertSame('complete', WC_Gateway_PayGate_Rules::decideAcross(false, [['payRequestId' => 'A', 'status' => '1']], ['C', 'A'])['action']);
+    }
 }

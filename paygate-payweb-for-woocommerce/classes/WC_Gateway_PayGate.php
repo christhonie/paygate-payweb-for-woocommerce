@@ -988,8 +988,19 @@ class WC_Gateway_PayGate extends WC_Payment_Gateway
             WC()->cart->empty_cart();
         }
 
+        // The latest pay request when it may be reused, a new one otherwise (ADO #1614).
         $initiate     = new WC_Gateway_PayGate_Portal();
-        $returnParams = $initiate->initiate_transaction($order_id);
+        $returnParams = $initiate->payRequestFor($order_id);
+        if (is_wp_error($returnParams) || !is_array($returnParams)) {
+            return json_encode([
+                'result'   => 'failure',
+                'reload'   => false,
+                'refresh'  => false,
+                self::MESSAGE => is_wp_error($returnParams)
+                    ? $returnParams->get_error_message()
+                    : __('We could not start your payment. Please try again.', 'paygate-payweb-for-woocommerce'),
+            ]);
+        }
 
         $return_data = array(
             self::PAY_REQUEST_ID => $returnParams[self::PAY_REQUEST_ID],
@@ -1348,6 +1359,120 @@ class WC_Gateway_PayGate extends WC_Payment_Gateway
         }
 
         return wc_get_order($order_id);
+    }
+
+    /**
+     * Run $critical while holding this order's lock, so that redirect, notify, the cron and the
+     * admin query cannot interleave their paid check and their status write (ADO #1614).
+     *
+     * Each of them re-reads the order before deciding, which closes most of the window, but not
+     * the gap between that read and the write: on wpcycling.com order 41203, notify and redirect
+     * were processed in the same second and the buyer received two sets of order emails.
+     *
+     * The lock is MySQL's GET_LOCK, held by this request's connection and released when it ends,
+     * including by exit(). GET_LOCK is server-wide, and several sites share a MySQL server, so the
+     * name is built from the database, the table prefix and the order id. When the lock cannot be
+     * taken within ten seconds, $critical runs anyway: an order left unprocessed is worse than the
+     * race the lock narrows, and every handler still re-reads before it writes.
+     *
+     * The lock may be taken again inside $critical, as the pay page does when an approved pay
+     * request completes the order: since MySQL 5.7 GET_LOCK is re-entrant within a connection,
+     * and each RELEASE_LOCK undoes one GET_LOCK.
+     *
+     * @return mixed whatever $critical returns
+     */
+    public static function withOrderLock(int $orderId, callable $critical)
+    {
+        global $wpdb;
+
+        $name   = null;
+        $locked = false;
+        if (is_object($wpdb) && method_exists($wpdb, 'get_var') && method_exists($wpdb, 'prepare')) {
+            $name   = 'paygate_' . md5(($wpdb->dbname ?? '') . '|' . ($wpdb->prefix ?? '') . '|' . $orderId);
+            $locked = (string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $name, 10)) === '1';
+            if (!$locked && function_exists('wc_get_logger')) {
+                wc_get_logger()->warning(
+                    'Could not take the lock for order ' . $orderId . ' within 10 seconds; continuing without it.',
+                    ['source' => 'payfast-gateway-web']
+                );
+            }
+        }
+
+        try {
+            return $critical();
+        } finally {
+            if ($locked) {
+                $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $name));
+            }
+        }
+    }
+
+    /**
+     * Every pay request id known for an order, newest first: from order meta, and from the
+     * "Pay Request Id:" notes that orders started before ADO #1614 carry instead.
+     *
+     * @return list<string>
+     */
+    public static function orderPayRequestIds($order): array
+    {
+        $notes = self::getOrderNotes($order->get_id()) ?? [];
+        $texts = [];
+        foreach ($notes as $note) {
+            $texts[] = (string)($note->comment_content ?? '');
+        }
+
+        return WC_Gateway_PayGate_Rules::payRequestIds(
+            $order->get_meta(WC_Gateway_PayGate_Rules::PAY_REQUESTS_META, true),
+            $texts
+        );
+    }
+
+    /**
+     * Apply PayWeb's answers for every pay request of one order, from the cron or the admin
+     * query (ADO #1614). The decision is WC_Gateway_PayGate_Rules::decideAcross(): complete the
+     * order with the approved pay request, fail it only when every one has definitely failed,
+     * otherwise leave it. Taken under the order's lock, on a fresh read of the order.
+     *
+     * @param list<array{payRequestId: string, status: mixed, transactionId?: string}> $answers
+     * @param string $who how the order note names the caller, such as "PayWeb Cron"
+     * @return string the response text, with what was done appended
+     */
+    public static function applyQueryAnswers($order, array $answers, string $responseText, string $who): string
+    {
+        return self::withOrderLock((int)$order->get_id(), static function () use ($order, $answers, $responseText, $who) {
+            // Re-read under the lock: notify or the buyer's redirect may have paid the order
+            // while the PayWeb queries ran.
+            $fresh = self::freshOrder((int)$order->get_id());
+            if (!$fresh) {
+                return $responseText . '<br>Order not found; status unchanged by ' . $who;
+            }
+
+            // Fail only when every pay request the order holds now has an answer: the buyer may
+            // have started another while the queries ran.
+            $decision = WC_Gateway_PayGate_Rules::decideAcross($fresh->is_paid(), $answers, self::orderPayRequestIds($fresh));
+            switch ($decision['action']) {
+                case WC_Gateway_PayGate_Rules::COMPLETE:
+                    $fresh->add_order_note(
+                        'Transaction successful, found by ' . $who . '. Payfast Gateway Trans Id: ' . esc_html($decision['transactionId'])
+                        . ' Pay Request Id: ' . esc_html($decision['payRequestId']) . '<br/>'
+                    );
+                    $fresh->payment_complete($decision['transactionId']);
+
+                    return $responseText . '<br>Order completed by ' . $who . ' with pay request ' . esc_html($decision['payRequestId']);
+                case WC_Gateway_PayGate_Rules::FAIL:
+                    if (!$fresh->has_status(self::FAILED)) {
+                        $fresh->update_status(self::FAILED);
+                    }
+
+                    return $responseText . '<br>Every pay request failed; order set to "Failed" by ' . $who;
+                default:
+                    if ($fresh->is_paid()) {
+                        return $responseText . '<br>Order already paid; status unchanged by ' . $who;
+                    }
+
+                    return $responseText . '<br>No final answer for every pay request; status unchanged by ' . $who;
+            }
+        });
     }
 
     protected static function getOrderNotes($order_id): object|array|null

@@ -32,6 +32,10 @@ final class FakeOrder extends WC_Order
     public array $statusHistory = [];
     public ?string $datePaid = null;
     public string $transactionId = '';
+    /** @var array<string, mixed> */
+    public array $meta = [];
+    public string $total = '250.00';
+    public int $saves = 0;
 
     public function __construct(private int $id, private string $status = 'pending')
     {
@@ -69,7 +73,25 @@ final class FakeOrder extends WC_Order
 
     public function get_meta($key, $single = true)
     {
-        return '';
+        return $this->meta[$key] ?? '';
+    }
+
+    public function update_meta_data($key, $value): void
+    {
+        $this->meta[$key] = $value;
+    }
+
+    public function save(): int
+    {
+        $this->saves++;
+        World::$events[] = 'save';
+
+        return $this->id;
+    }
+
+    public function get_total(): string
+    {
+        return $this->total;
     }
 
     public function get_status(): string
@@ -95,6 +117,7 @@ final class FakeOrder extends WC_Order
         }
         if ($status !== $this->status) {
             $this->statusHistory[] = $this->status . '->' . $status;
+            World::$events[]       = 'write:' . $this->status . '->' . $status;
             $this->status          = $status;
         }
     }

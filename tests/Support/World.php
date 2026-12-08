@@ -17,6 +17,16 @@ final class World
     public static array $log = [];
     /** @var list<int> post ids whose cache was cleared */
     public static array $cacheCleared = [];
+    /**
+     * What happened, in order: "lock:<id>", "unlock:<id>", "read:<id>" (a fresh read) and
+     * "write:<id>:<from>-><to>" (a status change). Lets a test assert that a handler re-read and
+     * wrote an order while holding its lock.
+     *
+     * @var list<string>
+     */
+    public static array $events = [];
+    /** @var array<string, mixed> wp_cache */
+    public static array $cache = [];
 
     public static function reset(): void
     {
@@ -25,8 +35,12 @@ final class World
         self::$redirects  = [];
         self::$log        = [];
         self::$cacheCleared = [];
+        self::$events     = [];
+        self::$cache      = [];
+        $GLOBALS['wpdb']  = new FakeWpdb();
         $_POST            = [];
         $_GET             = [];
+        WC()->session     = null;
     }
 
     public static function addOrder(FakeOrder $order): FakeOrder
@@ -62,5 +76,37 @@ final class FakeLogger
     public function info($message, $context = []): void
     {
         World::$log[] = ['level' => 'info', 'message' => (string)$message];
+    }
+}
+
+/**
+ * $wpdb stand-in for the order lock: GET_LOCK always succeeds and is recorded.
+ */
+final class FakeWpdb
+{
+    public string $dbname = 'shop';
+    public string $prefix = 'wp_';
+    /** Set to make GET_LOCK time out. */
+    public bool $lockFails = false;
+
+    public function prepare($query, ...$args): string
+    {
+        return vsprintf(str_replace(['%s', '%d'], ["'%s'", '%d'], $query), $args);
+    }
+
+    public function get_var($query)
+    {
+        if (str_starts_with($query, 'SELECT GET_LOCK')) {
+            World::$events[] = 'lock';
+
+            return $this->lockFails ? '0' : '1';
+        }
+        if (str_starts_with($query, 'SELECT RELEASE_LOCK')) {
+            World::$events[] = 'unlock';
+
+            return '1';
+        }
+
+        return null;
     }
 }

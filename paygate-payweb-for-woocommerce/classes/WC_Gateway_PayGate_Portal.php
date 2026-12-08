@@ -21,19 +21,128 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
         exit();
     }
 
-    public static function getPayRequestIdNotes($notes)
+    /**
+     * The pay request for the pay page: the latest one recorded for the order when it may be
+     * reused, otherwise a new one (ADO #1614).
+     *
+     * Every render of the pay page used to start a new PayGate transaction, so a buyer who
+     * reloaded, came back with the browser's back button or opened a second tab got another
+     * one, and could pay on any of them. A pay request is now reused while it was started for
+     * the same amount and reference, is younger than REUSE_MAX_AGE_SECONDS, and PayWeb still
+     * reports it "not done". If PayWeb reports it approved, the order is completed rather than
+     * the buyer being offered a second payment.
+     *
+     * An order that is already paid is never initiated and its status is not touched. The
+     * decision, the initiate and the record are taken under the order's lock.
+     *
+     * @return array|WP_Error the parsed initiate response (PAYGATE_ID, PAY_REQUEST_ID, REFERENCE, CHECKSUM)
+     */
+    public function payRequestFor($order_id)
     {
-        $payRequestId = '';
-        foreach ($notes as $note) {
-            if (strpos($note->comment_content, 'Pay Request Id:') !== false) {
-                preg_match('/.*Pay Request Id: ([\dA-Z\-]+)/', $note->comment_content, $a);
-                if (isset($a[1])) {
-                    $payRequestId = $a[1];
+        // Under the order's lock, from the fresh read through the record (PR 7 review): two
+        // renders at once would otherwise both start a pay request and overwrite each other's
+        // record, and notify could pay the order between the read and initiate's status write.
+        // The lock is held across the PayWeb calls; a handler that waits more than ten seconds
+        // for it runs anyway (see withOrderLock).
+        return self::withOrderLock((int)$order_id, function () use ($order_id) {
+            // Read from storage under the lock: notify may have paid the order, or another render
+            // recorded a pay request, while this request waited.
+            $order = self::freshOrder((int)$order_id);
+            if (!$order) {
+                return new WP_Error('paygate-error', __('We could not find this order.', 'paygate-payweb-for-woocommerce'));
+            }
+            if ($order->is_paid()) {
+                return $this->alreadyPaid();
+            }
+
+            $amount    = number_format((float)$order->get_total(), 2, '', '');
+            $reference = $this->getOrderReference($order);
+            $choices   = $this->paymentChoices();
+            $candidate = WC_Gateway_PayGate_Rules::reusablePayRequest(
+                $order->get_meta(WC_Gateway_PayGate_Rules::PAY_REQUESTS_META, true),
+                $amount,
+                $reference,
+                time(),
+                $choices
+            );
+
+            if ($candidate !== null) {
+                $answer = $this->paywebQuery($candidate['id'], $order);
+                // Read raw: paywebQueryStatus() reports "0", not done, as 'Null' because it tests empty().
+                $status = is_array($answer) ? ($answer[self::TRANSACTION_STATUS] ?? null) : null;
+                if (is_numeric($status) && (int)$status === WC_Gateway_PayGate_Rules::STATUS_NOT_DONE) {
+                    if ($wcsession = WC()->session) {
+                        $wcsession->set('PARSED_RESPONSE', $candidate['response']);
+                    }
+                    $order->add_order_note('Pay page shown again; reusing Pay Request Id: ' . esc_html($candidate['id']));
+
+                    return $candidate['response'];
+                }
+                if (is_numeric($status) && (int)$status === WC_Gateway_PayGate_Rules::STATUS_APPROVED) {
+                    self::applyQueryAnswers(
+                        $order,
+                        [[
+                            'payRequestId'  => $candidate['id'],
+                            'status'        => $status,
+                            'transactionId' => (string)($answer[self::TRANSACTION_ID] ?? ''),
+                        ]],
+                        '',
+                        'the pay page'
+                    );
+
+                    return $this->alreadyPaid();
                 }
             }
-        }
 
-        return $payRequestId;
+            $parsed_response = $this->initiate_transaction($order_id);
+            if (is_wp_error($parsed_response) || !is_array($parsed_response) || empty($parsed_response[self::PAY_REQUEST_ID])) {
+                return $parsed_response;
+            }
+
+            // Re-read: initiate_transaction wrote a note and the status through its own copy.
+            $order = self::freshOrder((int)$order_id) ?: $order;
+            $order->update_meta_data(
+                WC_Gateway_PayGate_Rules::PAY_REQUESTS_META,
+                WC_Gateway_PayGate_Rules::recordPayRequest(
+                    $order->get_meta(WC_Gateway_PayGate_Rules::PAY_REQUESTS_META, true),
+                    $parsed_response,
+                    $amount,
+                    $reference,
+                    time(),
+                    $choices
+                )
+            );
+            $order->save();
+
+            return $parsed_response;
+        });
+    }
+
+    /**
+     * A fingerprint of the buyer's choices that initiate_transaction() sends to PayGate: the
+     * payment method, whether to save the card, and which saved card. These are the inputs it
+     * reads from the session and the store's vault setting, not the fields it derives from them,
+     * so any change of choice starts a new pay request.
+     */
+    protected function paymentChoices(): string
+    {
+        $session = WC()->session;
+        $read    = static fn(string $key) => $session ? $session->get($key) : null;
+
+        return md5((string)wp_json_encode([
+            'method'   => $read(self::SUB_PAYMENT_METHOD),
+            'newCard'  => $read(self::NEW_PAYMENT_METHOD_SESSION),
+            'token'    => $read('wc-' . $this->id . self::PAYMENT_TOKEN),
+            'payVault' => $this->payVault,
+        ]));
+    }
+
+    private function alreadyPaid(): WP_Error
+    {
+        return new WP_Error(
+            'paygate-paid',
+            __('This order has already been paid.', 'paygate-payweb-for-woocommerce')
+        );
     }
 
     /**
@@ -46,6 +155,10 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
     public function initiate_transaction($order_id)
     {
         $order       = new WC_Order($order_id);
+        if ($order->is_paid()) {
+            // Never start a payment for a paid order, and never set it back to Pending.
+            return $this->alreadyPaid();
+        }
         $customer_id = $order->get_customer_id();
         unset($this->data_to_send);
 
@@ -111,11 +224,13 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
         }
 
 
+        $response = '';
         try {
             $payweb   = new PaymentRequest($this->merchant_id, $this->encryption_key);
             $response = $payweb->initiate($this->data_to_send);
-        } catch (Exceptione $e) {
-            echo esc_html('Error initiating transaction: ' . $e->getMessage());
+        } catch (Exception $e) {
+            // The exception text is for the log, never for the buyer.
+            wc_get_logger()->error('Initiate failed for order ' . $order_id . ': ' . $e->getMessage(), ['source' => 'payfast-gateway-web']);
         }
 
         parse_str($response, $parsed_response);
@@ -155,7 +270,7 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
             'Initiate on Payfast Gateway started. Pay Request Id: ' . $parsed_response[self::PAY_REQUEST_ID]
         );
 
-        if (!$order->has_status(self::PENDING)) {
+        if (!$order->has_status(self::PENDING) && !$order->is_paid()) {
             $order->update_status(self::PENDING);
         }
 
@@ -177,9 +292,14 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
         $parsed_response = '';
         try {
             $payweb          = new PaymentRequest($this->merchant_id, $this->encryption_key);
-            $parsed_response = $this->initiate_transaction($order_id);
+            $parsed_response = $this->payRequestFor($order_id);
         } catch (Exception $e) {
-            echo esc_html('Error initiating transaction: ' . $e->getMessage());
+            // The exception text is for the log, never for the buyer.
+            wc_get_logger()->error('Pay page could not start a payment for order ' . $order_id . ': ' . $e->getMessage(), ['source' => 'payfast-gateway-web']);
+            $parsed_response = new WP_Error(
+                'paygate-error',
+                __('We could not start your payment. Please try again.', 'paygate-payweb-for-woocommerce')
+            );
         }
 
         if ($this->settings[self::ALTERNATECARTHANDLING] == 'yes') {
@@ -280,18 +400,22 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
             $transaction_id = isset($parsed_response[self::TRANSACTION_ID]) ? $parsed_response[self::TRANSACTION_ID] : "";
             $result_desc    = isset($parsed_response[self::RESULT_DESC]) ? $parsed_response[self::RESULT_DESC] : "";
 
-            // Re-read from storage, bypassing this request's caches: notify may have paid the
-            // order while the PayWeb query ran.
-            $order = self::freshOrder((int)$order_id);
-            if (!$order) {
-                $this->halt();
-            }
-            if ($order->is_paid()) {
-                $this->redirectAfterOrder($this->get_return_url($order));
-                $this->halt();
-            }
+            // Under the order's lock, so that notify cannot pay the order between this re-read
+            // and the write below (ADO #1614).
+            self::withOrderLock((int)$order_id, function () use ($order_id, $status, $transaction_id, $result_desc, $pay_request_id) {
+                // Re-read from storage, bypassing this request's caches: notify may have paid the
+                // order while the PayWeb query ran.
+                $order = self::freshOrder((int)$order_id);
+                if (!$order) {
+                    $this->halt();
+                }
+                if ($order->is_paid()) {
+                    $this->redirectAfterOrder($this->get_return_url($order));
+                    $this->halt();
+                }
 
-            $this->processOrderFinal($status, $order, $transaction_id, $result_desc, $pay_request_id);
+                $this->processOrderFinal($status, $order, $transaction_id, $result_desc, $pay_request_id);
+            });
         } catch (Exception $e) {
             wc_get_logger()->error('Redirect: PayWeb query failed: ' . $e->getMessage(), ['source' => 'payfast-gateway-web']);
             echo esc_html__('We could not confirm your payment. Please check your order status shortly.', 'paygate-payweb-for-woocommerce');
@@ -342,59 +466,68 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
             $this->halt();
         }
 
-        // Check if the order has already been paid - exit if so
-        if ($order->is_paid()) {
-            $order->add_order_note('Notify: Order is already paid... exiting');
-            $this->halt();
-        }
-
-        // Verify security signature over the values exactly as PayGate sent them
-        $this->verifySecuritySignature(WC_Gateway_PayGate_Rules::rawFields($_POST), $order);
-
-        $customer_id = $order->get_customer_id();
-
-        if ((int)$paygate_data[self::TRANSACTION_STATUS] === 1) {
-            $this->vaultCard($paygate_data, $customer_id);
-        }
-
-        if ($order->has_status(self::PROCESSING) || $order->has_status(self::COMPLETED)) {
-            $this->halt();
-        }
-
-        $transaction_id = $paygate_data[self::TRANSACTION_ID] ?? "";
-        $result_desc    = $paygate_data[self::RESULT_DESC] ?? "";
-        $pay_request_id = $paygate_data[self::PAY_REQUEST_ID] ?? "";
-
-        switch ((int)$paygate_data[self::TRANSACTION_STATUS]) {
-            case 1:
-                $this->processOrderFinalSuccess($order, $transaction_id, $pay_request_id, 'ipn');
+        // Under the order's lock, on a fresh read: the buyer's redirect may be acting on the same
+        // payment in this very second, as on wpcycling.com order 41203 (ADO #1614).
+        self::withOrderLock((int)$order_id, function () use ($order_id, $paygate_data) {
+            $order = self::freshOrder((int)$order_id);
+            if (!$order) {
                 $this->halt();
-                break;
-            case 2:
-                $this->add_notice('The transaction was declined', self::ERROR, $order_id);
-                $this->processOrderFinalFail($order, $transaction_id, $pay_request_id, $result_desc, 'ipn');
+            }
+
+            // Check if the order has already been paid - exit if so
+            if ($order->is_paid()) {
+                $order->add_order_note('Notify: Order is already paid... exiting');
                 $this->halt();
-                break;
-            case 4:
-                $this->add_notice('The transaction was cancelled', self::ERROR, $order_id);
-                $this->processOrderFinalCancel($order, $transaction_id, $pay_request_id, 'ipn');
+            }
+
+            // Verify security signature over the values exactly as PayGate sent them
+            $this->verifySecuritySignature(WC_Gateway_PayGate_Rules::rawFields($_POST), $order);
+
+            $customer_id = $order->get_customer_id();
+
+            if ((int)$paygate_data[self::TRANSACTION_STATUS] === 1) {
+                $this->vaultCard($paygate_data, $customer_id);
+            }
+
+            if ($order->has_status(self::PROCESSING) || $order->has_status(self::COMPLETED)) {
                 $this->halt();
-                break;
-            default:
-                if (!$order->has_status(self::PENDING)) {
-                    if ($this->logging) {
-                        self::$wc_logger->add('payfast-gateway-web', 'Reached default in switch statement');
+            }
+
+            $transaction_id = $paygate_data[self::TRANSACTION_ID] ?? "";
+            $result_desc    = $paygate_data[self::RESULT_DESC] ?? "";
+            $pay_request_id = $paygate_data[self::PAY_REQUEST_ID] ?? "";
+
+            switch ((int)$paygate_data[self::TRANSACTION_STATUS]) {
+                case 1:
+                    $this->processOrderFinalSuccess($order, $transaction_id, $pay_request_id, 'ipn');
+                    $this->halt();
+                    break;
+                case 2:
+                    $this->add_notice('The transaction was declined', self::ERROR, $order_id);
+                    $this->processOrderFinalFail($order, $transaction_id, $pay_request_id, $result_desc, 'ipn');
+                    $this->halt();
+                    break;
+                case 4:
+                    $this->add_notice('The transaction was cancelled', self::ERROR, $order_id);
+                    $this->processOrderFinalCancel($order, $transaction_id, $pay_request_id, 'ipn');
+                    $this->halt();
+                    break;
+                default:
+                    if (!$order->has_status(self::PENDING)) {
+                        if ($this->logging) {
+                            self::$wc_logger->add('payfast-gateway-web', 'Reached default in switch statement');
+                        }
+                        $order->add_order_note(
+                            'Response via Notify, RESULT_DESC: ' . $result_desc . self::PAYGATE_TRANS_ID . $transaction_id . self::PAY_REQUEST_ID_TEXT . $pay_request_id . self::BR
+                        );
+                        $order->update_status(self::PENDING);
                     }
-                    $order->add_order_note(
-                        'Response via Notify, RESULT_DESC: ' . $result_desc . self::PAYGATE_TRANS_ID . $transaction_id . self::PAY_REQUEST_ID_TEXT . $pay_request_id . self::BR
-                    );
-                    $order->update_status(self::PENDING);
-                }
-                $redirect_link = self::SCRIPT_WIN_TOP_LOCAT_HREF . $this->get_return_url($order) . self::SCRIPT_TAG;
-                echo esc_html($redirect_link);
-                $this->halt();
-                break;
-        }
+                    $redirect_link = self::SCRIPT_WIN_TOP_LOCAT_HREF . $this->get_return_url($order) . self::SCRIPT_TAG;
+                    echo esc_html($redirect_link);
+                    $this->halt();
+                    break;
+            }
+        });
     }
 
     /**
@@ -689,7 +822,8 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
     {
         $this->failUnpaidOrder(
             $order,
-            'Response via ' . $this->pathName($source) . ': User cancelled transaction' . self::PAY_REQUEST_ID_TEXT . esc_html($pay_request_id) . self::BR
+            'Response via ' . $this->pathName($source) . ': User cancelled transaction' . self::PAY_REQUEST_ID_TEXT . esc_html($pay_request_id) . self::BR,
+            (string)$pay_request_id
         );
     }
 
@@ -704,7 +838,8 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
     {
         $this->failUnpaidOrder(
             $order,
-            'Response via ' . $this->pathName($source) . ', RESULT_DESC: ' . esc_html($result_desc) . self::PAY_REQUEST_ID_TEXT . esc_html($pay_request_id) . self::BR
+            'Response via ' . $this->pathName($source) . ', RESULT_DESC: ' . esc_html($result_desc) . self::PAY_REQUEST_ID_TEXT . esc_html($pay_request_id) . self::BR,
+            (string)$pay_request_id
         );
     }
 
@@ -713,11 +848,31 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
      * left as it is, and the buyer goes to the order-received page instead: the cancel link
      * would let WooCommerce cancel it.
      */
-    private function failUnpaidOrder($order, string $note): void
+    /**
+     * Fail an unpaid order on a declined or cancelled pay request, from the redirect or notify.
+     *
+     * When the order holds other pay requests, this answer settles only one of them: another may
+     * still be open in a second tab, or approved without its notify having arrived (PR 7 review).
+     * The order is then left Pending, which keeps it in the cron's sweep, and the cron decides
+     * across all of them. The buyer is sent back to the pay page rather than to the cancel link,
+     * because following that link cancels a pending order.
+     */
+    private function failUnpaidOrder($order, string $note, string $payRequestId): void
     {
         if ($order->is_paid()) {
             $order->add_order_note($note . 'Ignored: the order is already paid.' . self::BR);
             $this->redirectAfterOrder($this->get_return_url($order));
+
+            return;
+        }
+
+        $others = array_diff(self::orderPayRequestIds($order), [$payRequestId]);
+        if ($others !== []) {
+            $order->add_order_note(
+                $note . 'Order status unchanged: the order has other pay requests (' . esc_html(implode(', ', $others)) . '), which the PayWeb query will check.' . self::BR
+            );
+            $this->custom_print_notices();
+            $this->redirectAfterOrder($order->get_checkout_payment_url());
 
             return;
         }

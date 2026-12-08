@@ -1,5 +1,33 @@
 # Changelog
 
+## [Unreleased] (Idealogic fork, based on 1.7.1)
+
+### Fixed
+
+- Showing the pay page again for an unchanged order reuses its open pay request instead of
+  starting another at PayGate. A pay request is reused only while it is the latest one, was
+  started for the same amount and reference, is at most 15 minutes old, and PayWeb still reports
+  it "not done". On wpcycling.com 99.5% of payments complete within 15 minutes of the pay
+  request starting. A pay request that PayWeb reports approved completes the order instead.
+- The pay page never starts a pay request for a paid order, and never sets one back to Pending.
+- Every pay request an order has started is recorded in order meta. The cron and the admin
+  "Query order status" action query all of them, not only the latest one found in the notes: the
+  order is completed by any approved pay request, and failed only when every one has a definite
+  unsuccessful answer. Orders started before this release are queried by the pay request ids in
+  their notes.
+- Reuse also requires the same payment choices (payment method, saving the card, which saved
+  card), since PayGate receives them when the pay request starts.
+- A declined or cancelled redirect or notify fails the order only when it is the order's only pay
+  request. With others, the order stays Pending and the cron decides across all of them; the
+  cron fails it only when every pay request the order holds at that moment has failed.
+- Notify and the redirect take a per-order database lock around the re-read, the paid check and
+  the write, so arriving together they complete the order once, with one success note and one set
+  of order emails. The pay page starts and records a pay request under the same lock, so two
+  renders at once start one pay request.
+- The cron no longer stops its sweep at the first order with no pay request; it skips that order.
+- A failure to start a payment shows the buyer a plain message, and the exception text goes to
+  the log. A typo (`catch (Exceptione`) meant such exceptions were not caught at all.
+
 ## [1.7.1-idl.2] - 2026-11-05 (Idealogic fork, based on 1.7.1)
 
 ### Fixed

@@ -61,54 +61,14 @@ class WC_Gateway_PayGate_Admin_Actions extends WC_Gateway_PayGate
      */
     public static function paygate_order_query_action($order)
     {
-        $gwp      = new WC_Gateway_PayGate_Portal();
-        $order_id = $order->get_id();
+        $gwp  = new WC_Gateway_PayGate_Portal();
+        $text = WC_Gateway_PayGate_Cron::queryOrder($gwp, $order, 'PayWeb query');
+        if ($text === null) {
+            $order->add_order_note('Queried at ' . gmdate('Y-m-d H:i') . '<br>No pay request is recorded for this order; status unchanged.');
 
-        $notes = (new WC_Gateway_PayGate())->getOrderNotes($order_id);
-
-        $payRequestId = 0;
-        foreach ($notes as $note) {
-            if (strpos($note->comment_content, 'Pay Request Id:') !== false) {
-                preg_match('/.*Pay Request Id: ([\dA-Z\-]+)/', $note->comment_content, $a);
-                if (isset($a[1])) {
-                    $payRequestId = $a[1];
-                }
-            }
+            return;
         }
 
-        $response          = $gwp->paywebQuery($payRequestId, $order);
-        $responseText      = $gwp->paywebQueryText($response, $payRequestId);
-        $transactionStatus = $gwp->paywebQueryStatus($response);
-
-        $responseText = self::applyQueryStatus($order, (string)$transactionStatus, $responseText);
-        $order->add_order_note('Queried at ' . gmdate('Y-m-d H:i') . '<br>Response: <br>' . $responseText);
-    }
-
-    /**
-     * Apply the status from a PayWeb query to an order. A paid order is never moved.
-     *
-     * @return string the response text, with what was done appended
-     */
-    public static function applyQueryStatus($order, string $transactionStatus, string $responseText): string
-    {
-        // Re-read after the PayWeb query: notify may have paid the order while it ran.
-        $order = self::freshOrder($order->get_id());
-        if (!$order) {
-            return $responseText . '<br>Order not found; status unchanged';
-        }
-
-        if ($order->is_paid()) {
-            // A paid order is never moved to Failed, Pending or Cancelled.
-            $responseText .= '<br>Order already paid; status unchanged';
-        } elseif ((int)$transactionStatus === 1) {
-            $order->payment_complete();
-            $responseText .= "<br>Order set to \"Processing\"";
-        } else {
-            if (!$order->has_status(self::FAILED)) {
-                $order->update_status(self::FAILED);
-            }
-        }
-
-        return $responseText;
+        $order->add_order_note('Queried at ' . gmdate('Y-m-d H:i') . '<br>Response: <br>' . $text);
     }
 }

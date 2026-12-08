@@ -165,4 +165,60 @@ final class NotifyHandlerTest extends TestCase
         self::assertSame('failed', $order->get_status());
         self::assertStringStartsWith('Response via Notify: User cancelled', $order->notes[0]);
     }
+
+    /** ADO #1614: notify re-reads and writes the order under its lock. */
+    public function testNotifyDecidesAndWritesUnderTheOrderLock(): void
+    {
+        World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+
+        $this->notify(TestablePortal::create(), self::payload('1'));
+
+        self::assertSame(['lock', 'read', 'write:pending->processing', 'unlock'], World::$events);
+    }
+
+    /** ADO #1614: an order paid by the redirect after notify loaded it is left alone. */
+    public function testNotifyRereadsAnOrderPaidSinceItWasLoaded(): void
+    {
+        World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $portal = TestablePortal::create();
+        $paid   = FakeOrder::paid(self::ORDER_ID);
+        // The fresh read under the lock sees the order the redirect has just paid.
+        $GLOBALS['wpdb'] = new class extends stdClass {
+            public string $dbname = 'shop';
+            public string $prefix = 'wp_';
+            public ?FakeOrder $paid = null;
+
+            public function prepare($q, ...$a): string
+            {
+                return vsprintf(str_replace(['%s', '%d'], ["'%s'", '%d'], $q), $a);
+            }
+
+            public function get_var($q)
+            {
+                if (str_starts_with($q, 'SELECT GET_LOCK')) {
+                    World::$orders[$this->paid->get_id()] = $this->paid;
+                }
+
+                return '1';
+            }
+        };
+        $GLOBALS['wpdb']->paid = $paid;
+
+        $this->notify($portal, self::payload('1'));
+
+        self::assertSame([], $paid->statusHistory);
+        self::assertSame('completed', $paid->get_status());
+    }
+
+    /** PR 7 review: a declined notify for one of several pay requests leaves the order Pending. */
+    public function testADeclinedNotifyLeavesAnOrderWithAnotherPayRequestPending(): void
+    {
+        $order = World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $order->notes[] = 'Initiate on Payfast Gateway started. Pay Request Id: EARLIER';
+
+        $this->notify(TestablePortal::create(), self::payload('2'));
+
+        self::assertSame('pending', $order->get_status());
+        self::assertStringContainsString('other pay requests (EARLIER)', end($order->notes));
+    }
 }
