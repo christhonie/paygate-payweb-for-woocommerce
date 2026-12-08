@@ -232,4 +232,13 @@ final class RulesTest extends TestCase
         self::assertSame('leave', WC_Gateway_PayGate_Rules::decideAcross(true, [['payRequestId' => 'A', 'status' => '1']])['action']);
         self::assertSame('leave', WC_Gateway_PayGate_Rules::decideAcross(false, [])['action']);
     }
+
+    public function testTheOrderIsNotFailedWhileAKnownPayRequestHasNoAnswer(): void
+    {
+        $failed = [['payRequestId' => 'B', 'status' => '2'], ['payRequestId' => 'A', 'status' => '4']];
+
+        self::assertSame('leave', WC_Gateway_PayGate_Rules::decideAcross(false, $failed, ['C', 'B', 'A'])['action']);
+        self::assertSame('fail', WC_Gateway_PayGate_Rules::decideAcross(false, $failed, ['B', 'A'])['action']);
+        self::assertSame('complete', WC_Gateway_PayGate_Rules::decideAcross(false, [['payRequestId' => 'A', 'status' => '1']], ['C', 'A'])['action']);
+    }
 }

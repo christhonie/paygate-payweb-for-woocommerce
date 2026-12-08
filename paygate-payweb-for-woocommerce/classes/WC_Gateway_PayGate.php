@@ -1443,7 +1443,9 @@ class WC_Gateway_PayGate extends WC_Payment_Gateway
                 return $responseText . '<br>Order not found; status unchanged by ' . $who;
             }
 
-            $decision = WC_Gateway_PayGate_Rules::decideAcross($fresh->is_paid(), $answers);
+            // Fail only when every pay request the order holds now has an answer: the buyer may
+            // have started another while the queries ran.
+            $decision = WC_Gateway_PayGate_Rules::decideAcross($fresh->is_paid(), $answers, self::orderPayRequestIds($fresh));
             switch ($decision['action']) {
                 case WC_Gateway_PayGate_Rules::COMPLETE:
                     $fresh->add_order_note(

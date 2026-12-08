@@ -164,4 +164,24 @@ final class QueryStatusTest extends TestCase
     {
         WC_Gateway_PayGate_Cron::queryOrder($portal, $order, $who);
     }
+
+    /**
+     * PR 7 review: the buyer starts pay request C while the queries for A and B run. Their
+     * failures do not fail the order, because C has no answer yet.
+     */
+    #[DataProvider('callers')]
+    public function testAPayRequestStartedDuringTheQueriesKeepsTheOrderFromFailing(string $who): void
+    {
+        $order  = self::orderWithTwoPayRequests();
+        $portal = TestablePortal::create();
+        $portal->answersById = ['A' => self::answer('4'), 'B' => self::answer('2')];
+        $portal->onQuery = static function () use ($order) {
+            $order->meta[WC_Gateway_PayGate_Rules::PAY_REQUESTS_META][] = ['id' => 'C', 'amount' => '25000', 'reference' => 'r', 'at' => time(), 'response' => ['PAY_REQUEST_ID' => 'C']];
+        };
+
+        $this->query($portal, $order, $who);
+
+        self::assertSame('pending', $order->get_status());
+        self::assertNotContains('C', $portal->queried);
+    }
 }

@@ -283,10 +283,15 @@ class WC_Gateway_PayGate_Rules
      * the buyer. Anything else, including "not done" while the buyer is still on the PayGate
      * page and a query that gave no answer, leaves it as it is. A paid order is never moved.
      *
+     * $knownIds are the pay request ids the order holds when the decision is taken, read again
+     * after the queries ran. A pay request started while they ran has no answer here, so the
+     * order is not failed: the next sweep asks about it too.
+     *
      * @param list<array{payRequestId: string, status: mixed, transactionId?: string}> $answers
+     * @param list<string>|null $knownIds every pay request id the order holds now; null skips the check
      * @return array{action: string, payRequestId?: string, transactionId?: string}
      */
-    public static function decideAcross(bool $orderIsPaid, array $answers): array
+    public static function decideAcross(bool $orderIsPaid, array $answers, ?array $knownIds = null): array
     {
         if ($orderIsPaid || $answers === []) {
             return ['action' => self::LEAVE];
@@ -299,6 +304,13 @@ class WC_Gateway_PayGate_Rules
                     'payRequestId'  => (string)$answer['payRequestId'],
                     'transactionId' => (string)($answer['transactionId'] ?? ''),
                 ];
+            }
+        }
+
+        if ($knownIds !== null) {
+            $answered = array_map(static fn($answer) => (string)($answer['payRequestId'] ?? ''), $answers);
+            if (array_diff($knownIds, $answered) !== []) {
+                return ['action' => self::LEAVE];
             }
         }
 
