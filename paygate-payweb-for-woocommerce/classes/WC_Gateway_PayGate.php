@@ -299,7 +299,10 @@ class WC_Gateway_PayGate extends WC_Payment_Gateway
         $this->msg[self::MESSAGE]  = "";
         $this->msg[self::WC_CLASS] = "";
 
-        $this->notify_url   = add_query_arg('wc-api', 'WC_Gateway_PayGate_Notify', home_url('/'));
+        // The path form (/wc-api/WC_Gateway_PayGate_Notify/), so an edge that guards the site
+        // with basic auth can exempt the callback path alone; PayGate cannot send credentials.
+        // WooCommerce falls back to the query form when pretty permalinks are off.
+        $this->notify_url   = WC()->api_request_url('WC_Gateway_PayGate_Notify');
         $this->redirect_url = add_query_arg('wc-api', 'WC_Gateway_PayGate_Redirect', home_url('/'));
 
         $order_meta_reference = $this->settings[self::ORDER_META_REFERENCE] ?? '';

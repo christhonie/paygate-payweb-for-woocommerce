@@ -28,6 +28,12 @@
 - A failure to start a payment shows the buyer a plain message, and the exception text goes to
   the log. A typo (`catch (Exceptione`) meant such exceptions were not caught at all.
 
+### Changed
+
+- The notify URL sent to PayGate is the path form `/wc-api/WC_Gateway_PayGate_Notify/` (the
+  query form when pretty permalinks are off), so a site behind basic auth can exempt the callback
+  path alone.
+
 ## [1.7.1-idl.2] - 2026-11-05 (Idealogic fork, based on 1.7.1)
 
 ### Fixed
