@@ -31,6 +31,10 @@
   delivered a second time.
 - A failure to start a payment shows the buyer a plain message, and the exception text goes to
   the log. A typo (`catch (Exceptione`) meant such exceptions were not caught at all.
+- After a declined or cancelled payment the buyer returns to the order's pay page, with the
+  declined or cancelled notice, to try again. They used to be sent to WooCommerce's cancel link:
+  an empty basket for an order made outside the basket, and, when followed by the order's
+  customer, a cancelled order.
 
 ### Changed
 
