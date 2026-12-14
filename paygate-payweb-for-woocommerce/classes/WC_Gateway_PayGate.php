@@ -321,6 +321,44 @@ class WC_Gateway_PayGate extends WC_Payment_Gateway
         $this->setCardMethods();
     }
 
+    /** The pay page address argument that says what happened to the payment (ADO #3542). */
+    public const PAY_PAGE_RESULT_ARG         = 'paygate_result';
+    public const PAY_PAGE_RESULT_DECLINED    = 'declined';
+    public const PAY_PAGE_RESULT_CANCELLED   = 'cancelled';
+    public const PAY_PAGE_RESULT_UNCONFIRMED = 'unconfirmed';
+
+    /**
+     * The message for a pay page address's paygate_result, or null. The argument only selects
+     * one of these fixed texts, so a crafted address can show nothing else.
+     */
+    public static function payPageResultMessage(string $result): ?string
+    {
+        switch ($result) {
+            case self::PAY_PAGE_RESULT_DECLINED:
+                return __('Your payment was declined. You can try again, with another card if need be.', 'paygate-payweb-for-woocommerce');
+            case self::PAY_PAGE_RESULT_CANCELLED:
+                return __('Your payment was cancelled. You can try again when you are ready.', 'paygate-payweb-for-woocommerce');
+            case self::PAY_PAGE_RESULT_UNCONFIRMED:
+                return __('Your payment has not been confirmed yet. If you were charged, the order will update shortly; otherwise you can try again.', 'paygate-payweb-for-woocommerce');
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * On the pay page (before_woocommerce_pay), say what happened to the payment the buyer has
+     * just come back from.
+     */
+    public static function show_pay_page_result(): void
+    {
+        $raw     = $_GET[self::PAY_PAGE_RESULT_ARG] ?? '';
+        $result  = is_string($raw) ? sanitize_key(wp_unslash($raw)) : '';
+        $message = self::payPageResultMessage($result);
+        if ($message !== null) {
+            wc_print_notice(esc_html($message), 'error');
+        }
+    }
+
     public static function show_cart_messages($messages): void
     {
         if (isset($_GET['order_id']) && isset($_GET['_wpnonce']) &&

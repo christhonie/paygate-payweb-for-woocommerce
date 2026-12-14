@@ -31,10 +31,12 @@
   delivered a second time.
 - A failure to start a payment shows the buyer a plain message, and the exception text goes to
   the log. A typo (`catch (Exceptione`) meant such exceptions were not caught at all.
-- After a declined or cancelled payment the buyer returns to the order's pay page, with the
-  declined or cancelled notice, to try again. They used to be sent to WooCommerce's cancel link:
-  an empty basket for an order made outside the basket, and, when followed by the order's
-  customer, a cancelled order.
+- After a declined or cancelled payment the buyer returns to the order's pay page to try again,
+  and the page says what happened. They used to be sent to WooCommerce's cancel link: an empty
+  basket for an order made outside the basket, and, when followed by the order's customer, a
+  cancelled order. The message travels in the pay page address (`paygate_result`), not the
+  WooCommerce session, which PayGate's cross-site return does not carry; the same applies to
+  the "not confirmed yet" message.
 - The per-order lock is released when a handler ends the request inside it. `exit()` skipped
   the release, so the lock stayed held until the whole request was over; a notify arriving with
   the redirect waited 4 to 6 seconds behind it and answered PayGate so late that PayGate sent it

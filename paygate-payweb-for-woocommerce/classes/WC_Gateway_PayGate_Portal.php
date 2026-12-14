@@ -780,7 +780,7 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
                     self::ERROR
                 );
                 // Back to the pay page, not the cancel link: the payment may still complete.
-                $this->redirectAfterOrder($order->get_checkout_payment_url());
+                $this->redirectAfterOrder(self::payPageLink($order, self::PAY_PAGE_RESULT_UNCONFIRMED));
                 $this->halt();
         }
     }
@@ -832,7 +832,8 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
             $order,
             'Response via ' . $this->pathName($source) . ': User cancelled transaction' . self::PAY_REQUEST_ID_TEXT . esc_html($pay_request_id) . self::BR,
             (string)$pay_request_id,
-            $source
+            $source,
+            self::PAY_PAGE_RESULT_CANCELLED
         );
     }
 
@@ -849,7 +850,8 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
             $order,
             'Response via ' . $this->pathName($source) . ', RESULT_DESC: ' . esc_html($result_desc) . self::PAY_REQUEST_ID_TEXT . esc_html($pay_request_id) . self::BR,
             (string)$pay_request_id,
-            $source
+            $source,
+            self::PAY_PAGE_RESULT_DECLINED
         );
     }
 
@@ -862,12 +864,12 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
      * The order is then left Pending, which keeps it in the cron's sweep, and the cron decides
      * across all of them.
      *
-     * Either way the buyer goes back to the order's pay page, with the declined or cancelled
-     * notice, to try again. Never to WooCommerce's cancel link: that is an empty basket for an
+     * Either way the buyer goes back to the order's pay page, with $result in the address so that
+     * the page says what happened (see payPageLink), to try again. Never to WooCommerce's cancel link: that is an empty basket for an
      * order made outside the basket, as every EMS order is, and following it cancels a pending or
      * failed order, which EMS then reports as cancelled (ADO #3542).
      */
-    private function failUnpaidOrder($order, string $note, string $payRequestId, string $source = 'redirect'): void
+    private function failUnpaidOrder($order, string $note, string $payRequestId, string $source, string $result): void
     {
         if ($order->is_paid()) {
             $order->add_order_note($note . 'Ignored: the order is already paid.' . self::BR);
@@ -883,7 +885,7 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
             $order->add_order_note(
                 $note . 'Order status unchanged: the order has other pay requests (' . esc_html(implode(', ', $others)) . '), which the PayWeb query will check.' . self::BR
             );
-            $this->sendBuyer($order->get_checkout_payment_url(), $source);
+            $this->sendBuyer(self::payPageLink($order, $result), $source);
 
             return;
         }
@@ -892,7 +894,7 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
             $order->add_order_note($note);
             $order->update_status(self::FAILED);
         }
-        $this->sendBuyer($order->get_checkout_payment_url(), $source);
+        $this->sendBuyer(self::payPageLink($order, $result), $source);
     }
 
     /**
@@ -907,6 +909,19 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
         }
         $this->custom_print_notices();
         $this->redirectAfterOrder($link);
+    }
+
+    /**
+     * The order's pay page, carrying what happened to the payment. The page shows the message
+     * from the address (WC_Gateway_PayGate::show_pay_page_result), not from the WooCommerce
+     * session: PayGate returns the buyer with a cross-site POST, which does not carry the
+     * session cookie, so a notice added to the session here never reaches the buyer (ADO #3542).
+     */
+    private static function payPageLink($order, string $result): string
+    {
+        $link = (string)$order->get_checkout_payment_url();
+
+        return $link . (str_contains($link, '?') ? '&' : '?') . self::PAY_PAGE_RESULT_ARG . '=' . rawurlencode($result);
     }
 
     private function pathName(string $source): string

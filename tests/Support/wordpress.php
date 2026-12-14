@@ -167,3 +167,19 @@ final class FakeSession
         $this->values[$key] = $value;
     }
 }
+
+function wp_unslash($value)
+{
+    return is_string($value) ? stripslashes($value) : $value;
+}
+
+function sanitize_key($key): string
+{
+    // As WordPress: a non-scalar key sanitises to ''.
+    return is_scalar($key) ? preg_replace('/[^a-z0-9_\-]/', '', strtolower((string)$key)) : '';
+}
+
+function wc_print_notice($message, $notice_type = 'success'): void
+{
+    World::$printedNotices[] = ['type' => $notice_type, 'message' => (string)$message];
+}

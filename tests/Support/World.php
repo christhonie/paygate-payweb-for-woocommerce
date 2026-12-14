@@ -25,6 +25,8 @@ final class World
      * @var list<string>
      */
     public static array $events = [];
+    /** @var list<array{type: string, message: string}> wc_print_notice */
+    public static array $printedNotices = [];
     /** @var array<string, mixed> wp_cache */
     public static array $cache = [];
 
@@ -37,6 +39,7 @@ final class World
         self::$cacheCleared = [];
         self::$events     = [];
         self::$cache      = [];
+        self::$printedNotices = [];
         $GLOBALS['wpdb']  = new FakeWpdb();
         $_POST            = [];
         $_GET             = [];

@@ -82,6 +82,7 @@ function woocommerce_paygate_init()
     paygate_add_cron_hook();
 
     add_action('woocommerce_before_cart', array(WC_Gateway_PayGate::class, 'show_cart_messages'), 10, 1);
+    add_action('before_woocommerce_pay', array(WC_Gateway_PayGate::class, 'show_pay_page_result'));
 } // End woocommerce_paygate_init()
 
 /**
