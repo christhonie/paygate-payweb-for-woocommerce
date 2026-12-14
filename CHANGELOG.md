@@ -35,6 +35,10 @@
   declined or cancelled notice, to try again. They used to be sent to WooCommerce's cancel link:
   an empty basket for an order made outside the basket, and, when followed by the order's
   customer, a cancelled order.
+- The per-order lock is released when a handler ends the request inside it. `exit()` skipped
+  the release, so the lock stayed held until the whole request was over; a notify arriving with
+  the redirect waited 4 to 6 seconds behind it and answered PayGate so late that PayGate sent it
+  again. Each handler now logs how long it waited for the lock.
 
 ### Changed
 

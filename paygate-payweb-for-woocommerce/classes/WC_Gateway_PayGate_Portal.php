@@ -14,9 +14,19 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
     protected $error_desc = 'Checksum validation error.';
 
     /**
-     * End the request. A seam so that tests can run a handler through to its end.
+     * End the request, releasing any order lock first: handlers halt inside withOrderLock, and
+     * exit() would skip its release, leaving the lock held until the request is over (ADO #3543).
      */
     protected function halt(): never
+    {
+        self::releaseOrderLocks();
+        $this->end();
+    }
+
+    /**
+     * Exit. A seam so that tests can run a handler through to its end.
+     */
+    protected function end(): never
     {
         exit();
     }
