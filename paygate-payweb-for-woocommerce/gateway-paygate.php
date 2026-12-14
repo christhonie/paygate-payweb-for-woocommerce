@@ -6,7 +6,7 @@
  * Description: Receive payments using the South African Payfast Gateway payments provider.
  * Author: Payfast (Pty) Ltd
  * Author URI: https://payfast.io/
- * Version: 1.7.1-idl.2
+ * Version: 1.7.1-idl.3
  * Update URI: false
  * Requires at least: 6.0
  * Tested up to: 6.8

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased] (Idealogic fork, based on 1.7.1)
+## [1.7.1-idl.3] - 2026-12-14 (Idealogic fork, based on 1.7.1)
 
 ### Fixed
 
