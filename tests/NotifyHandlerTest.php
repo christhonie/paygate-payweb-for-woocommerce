@@ -221,4 +221,39 @@ final class NotifyHandlerTest extends TestCase
         self::assertSame('pending', $order->get_status());
         self::assertStringContainsString('other pay requests (EARLIER)', end($order->notes));
     }
+
+    /** @return array<string, array{string, string}> */
+    public static function notifyOutcomes(): array
+    {
+        return ['approved' => ['1', 'processing'], 'declined' => ['2', 'failed'], 'user cancelled' => ['4', 'failed']];
+    }
+
+    /**
+     * ADO #3532: the caller is PayGate's server, which wants a plain 200 OK. A redirect made it
+     * treat a processed notify as undelivered and send it again.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('notifyOutcomes')]
+    public function testNotifyAnswersWithoutARedirect(string $status, string $expected): void
+    {
+        $order = World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+
+        $this->notify(TestablePortal::create(), self::payload($status));
+
+        self::assertSame($expected, $order->get_status());
+        self::assertSame([], World::$redirects);
+    }
+
+    public function testADeclinedNotifyForAnOrderWithAnotherPayRequestAnswersWithoutARedirect(): void
+    {
+        $order = World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $order->meta[WC_Gateway_PayGate_Rules::PAY_REQUESTS_META] = [
+            ['id' => 'OTHER-PR', 'amount' => '44500', 'reference' => self::ORDER_ID . '-' . self::ORDER_ID, 'at' => time(), 'response' => ['PAY_REQUEST_ID' => 'OTHER-PR']],
+            ['id' => '23B785AE-C96C-32AF-4879-D2C9363DB6E8', 'amount' => '44500', 'reference' => self::ORDER_ID . '-' . self::ORDER_ID, 'at' => time(), 'response' => ['PAY_REQUEST_ID' => '23B785AE-C96C-32AF-4879-D2C9363DB6E8']],
+        ];
+
+        $this->notify(TestablePortal::create(), self::payload('2'));
+
+        self::assertSame('pending', $order->get_status());
+        self::assertSame([], World::$redirects);
+    }
 }
