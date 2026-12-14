@@ -25,6 +25,9 @@
   of order emails. The pay page starts and records a pay request under the same lock, so two
   renders at once start one pay request.
 - The cron no longer stops its sweep at the first order with no pay request; it skips that order.
+- Notify answers PayGate with a plain 200 `OK`. It used to end with the buyer's browser redirect
+  (a 302), which PayGate takes for a failed delivery, so it sent a notify it had already
+  delivered a second time.
 - A failure to start a payment shows the buyer a plain message, and the exception text goes to
   the log. A typo (`catch (Exceptione`) meant such exceptions were not caught at all.
 

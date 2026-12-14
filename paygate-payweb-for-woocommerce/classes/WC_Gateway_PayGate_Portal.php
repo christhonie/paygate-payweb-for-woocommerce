@@ -807,9 +807,7 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
             $order->payment_complete((string)$transaction_id);
         }
 
-        $redirect_link = $this->get_return_url($order);
-        $this->custom_print_notices();
-        $this->redirectAfterOrder($redirect_link);
+        $this->sendBuyer($this->get_return_url($order), $source);
     }
 
     /**
@@ -823,7 +821,8 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
         $this->failUnpaidOrder(
             $order,
             'Response via ' . $this->pathName($source) . ': User cancelled transaction' . self::PAY_REQUEST_ID_TEXT . esc_html($pay_request_id) . self::BR,
-            (string)$pay_request_id
+            (string)$pay_request_id,
+            $source
         );
     }
 
@@ -839,7 +838,8 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
         $this->failUnpaidOrder(
             $order,
             'Response via ' . $this->pathName($source) . ', RESULT_DESC: ' . esc_html($result_desc) . self::PAY_REQUEST_ID_TEXT . esc_html($pay_request_id) . self::BR,
-            (string)$pay_request_id
+            (string)$pay_request_id,
+            $source
         );
     }
 
@@ -857,11 +857,13 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
      * across all of them. The buyer is sent back to the pay page rather than to the cancel link,
      * because following that link cancels a pending order.
      */
-    private function failUnpaidOrder($order, string $note, string $payRequestId): void
+    private function failUnpaidOrder($order, string $note, string $payRequestId, string $source = 'redirect'): void
     {
         if ($order->is_paid()) {
             $order->add_order_note($note . 'Ignored: the order is already paid.' . self::BR);
-            $this->redirectAfterOrder($this->get_return_url($order));
+            if ($source !== 'ipn') {
+                $this->redirectAfterOrder($this->get_return_url($order));
+            }
 
             return;
         }
@@ -871,8 +873,7 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
             $order->add_order_note(
                 $note . 'Order status unchanged: the order has other pay requests (' . esc_html(implode(', ', $others)) . '), which the PayWeb query will check.' . self::BR
             );
-            $this->custom_print_notices();
-            $this->redirectAfterOrder($order->get_checkout_payment_url());
+            $this->sendBuyer($order->get_checkout_payment_url(), $source);
 
             return;
         }
@@ -881,8 +882,21 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
             $order->add_order_note($note);
             $order->update_status(self::FAILED);
         }
+        $this->sendBuyer($order->get_cancel_order_url(), $source);
+    }
+
+    /**
+     * Send the buyer's browser on after a final outcome: print any notices and redirect. Not on
+     * notify, where the caller is PayGate's server, which wants a plain 200 OK and takes a
+     * redirect for a failed delivery (ADO #3532).
+     */
+    private function sendBuyer(string $link, string $source): void
+    {
+        if ($source === 'ipn') {
+            return;
+        }
         $this->custom_print_notices();
-        $this->redirectAfterOrder($order->get_cancel_order_url());
+        $this->redirectAfterOrder($link);
     }
 
     private function pathName(string $source): string
