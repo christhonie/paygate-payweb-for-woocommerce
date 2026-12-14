@@ -241,4 +241,27 @@ final class RulesTest extends TestCase
         self::assertSame('fail', WC_Gateway_PayGate_Rules::decideAcross(false, $failed, ['B', 'A'])['action']);
         self::assertSame('complete', WC_Gateway_PayGate_Rules::decideAcross(false, [['payRequestId' => 'A', 'status' => '1']], ['C', 'A'])['action']);
     }
+
+    /** @return array<string, array{mixed, bool}> */
+    public static function openPayRequestAnswers(): array
+    {
+        return [
+            'not done'                    => [['TRANSACTION_STATUS' => '0'], true],
+            'no card entered yet'         => [['PAY_REQUEST_ID' => 'X', 'ERROR' => 'NO_TRANS_DATA'], true],
+            'approved'                    => [['TRANSACTION_STATUS' => '1'], false],
+            'declined'                    => [['TRANSACTION_STATUS' => '2'], false],
+            'user cancelled'              => [['TRANSACTION_STATUS' => '4'], false],
+            'another error'               => [['ERROR' => 'DATA_CHK'], false],
+            'empty answer'                => [[], false],
+            'no answer at all'            => [null, false],
+            'status beside the error'     => [['TRANSACTION_STATUS' => '2', 'ERROR' => 'NO_TRANS_DATA'], false],
+            'non-numeric status'          => [['TRANSACTION_STATUS' => 'x', 'ERROR' => 'NO_TRANS_DATA'], false],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('openPayRequestAnswers')]
+    public function testAnOpenPayRequestIsNotDoneOrHasNoTransactionYet($answer, bool $open): void
+    {
+        self::assertSame($open, WC_Gateway_PayGate_Rules::isOpenPayRequest($answer));
+    }
 }

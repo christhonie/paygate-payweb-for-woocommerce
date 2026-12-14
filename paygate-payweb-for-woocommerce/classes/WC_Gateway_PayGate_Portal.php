@@ -70,7 +70,7 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
                 $answer = $this->paywebQuery($candidate['id'], $order);
                 // Read raw: paywebQueryStatus() reports "0", not done, as 'Null' because it tests empty().
                 $status = is_array($answer) ? ($answer[self::TRANSACTION_STATUS] ?? null) : null;
-                if (is_numeric($status) && (int)$status === WC_Gateway_PayGate_Rules::STATUS_NOT_DONE) {
+                if (WC_Gateway_PayGate_Rules::isOpenPayRequest($answer)) {
                     if ($wcsession = WC()->session) {
                         $wcsession->set('PARSED_RESPONSE', $candidate['response']);
                     }

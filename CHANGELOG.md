@@ -7,7 +7,8 @@
 - Showing the pay page again for an unchanged order reuses its open pay request instead of
   starting another at PayGate. A pay request is reused only while it is the latest one, was
   started for the same amount and reference, is at most 15 minutes old, and PayWeb still reports
-  it "not done". On wpcycling.com 99.5% of payments complete within 15 minutes of the pay
+  it "not done" (status 0, or no transaction yet because no card has been entered, which PayWeb
+  answers as `NO_TRANS_DATA`). On wpcycling.com 99.5% of payments complete within 15 minutes of the pay
   request starting. A pay request that PayWeb reports approved completes the order instead.
 - The pay page never starts a pay request for a paid order, and never sets one back to Pending.
 - Every pay request an order has started is recorded in order meta. The cron and the admin

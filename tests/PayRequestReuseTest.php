@@ -56,6 +56,34 @@ final class PayRequestReuseTest extends TestCase
         self::assertContains('Pay page shown again; reusing Pay Request Id: PR-1', $order->notes);
     }
 
+    public function testAPayRequestWithNoCardEnteredYetIsReused(): void
+    {
+        // What PayWeb answers for a pay request whose page was shown but no card entered:
+        // no TRANSACTION_STATUS, only an error. Seen on the TdW dev site, order 651.
+        $order  = World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $portal = TestablePortal::create();
+        $first  = $portal->payRequestFor(self::ORDER_ID);
+        $portal->answersById['PR-1'] = ['PAY_REQUEST_ID' => 'PR-1', 'ERROR' => 'NO_TRANS_DATA'];
+
+        $again = $portal->payRequestFor(self::ORDER_ID);
+
+        self::assertSame($first, $again);
+        self::assertSame([self::ORDER_ID], $portal->initiated, 'initiated once');
+        self::assertContains('Pay page shown again; reusing Pay Request Id: PR-1', $order->notes);
+    }
+
+    public function testAQueryErrorOtherThanNoTransactionDataStartsANewPayRequest(): void
+    {
+        World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $portal = TestablePortal::create();
+        $portal->payRequestFor(self::ORDER_ID);
+        $portal->answersById['PR-1'] = ['PAY_REQUEST_ID' => 'PR-1', 'ERROR' => 'DATA_CHK'];
+
+        $again = $portal->payRequestFor(self::ORDER_ID);
+
+        self::assertSame('PR-2', $again['PAY_REQUEST_ID']);
+    }
+
     public function testAChangedTotalStartsANewPayRequestAndKeepsBoth(): void
     {
         $order  = World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
