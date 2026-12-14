@@ -3,9 +3,10 @@
 declare(strict_types=1);
 
 /**
- * The real portal handlers, with three seams replaced: the request ends by exception, the
- * PayWeb query returns a scripted answer, and notices are not rendered. The constructor is
- * skipped; it reads settings and registers WordPress hooks, none of which is under test.
+ * The real portal handlers, with three seams replaced: the request ends by exception (after
+ * halt() has released the order locks, so that release is under test), the PayWeb query returns
+ * a scripted answer, and notices are not rendered. The constructor is skipped; it reads settings
+ * and registers WordPress hooks, none of which is under test.
  */
 final class TestablePortal extends WC_Gateway_PayGate_Portal
 {
@@ -61,8 +62,12 @@ final class TestablePortal extends WC_Gateway_PayGate_Portal
         }
     }
 
-    protected function halt(): never
+    /** @var list<string>|null World::$events as they stood when the request ended */
+    public ?array $eventsAtEnd = null;
+
+    protected function end(): never
     {
+        $this->eventsAtEnd = World::$events;
         throw new HaltException();
     }
 

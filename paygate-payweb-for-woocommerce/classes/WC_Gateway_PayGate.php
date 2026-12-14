@@ -1364,6 +1364,9 @@ class WC_Gateway_PayGate extends WC_Payment_Gateway
         return wc_get_order($order_id);
     }
 
+    /** @var array<string, int> order locks this request holds, by lock name: times taken */
+    private static array $heldOrderLocks = [];
+
     /**
      * Run $critical while holding this order's lock, so that redirect, notify, the cron and the
      * admin query cannot interleave their paid check and their status write (ADO #1614).
@@ -1372,8 +1375,11 @@ class WC_Gateway_PayGate extends WC_Payment_Gateway
      * the gap between that read and the write: on wpcycling.com order 41203, notify and redirect
      * were processed in the same second and the buyer received two sets of order emails.
      *
-     * The lock is MySQL's GET_LOCK, held by this request's connection and released when it ends,
-     * including by exit(). GET_LOCK is server-wide, and several sites share a MySQL server, so the
+     * The lock is MySQL's GET_LOCK, held by this request's connection. It is released when
+     * $critical returns or throws, and by releaseOrderLocks() when a handler ends the request
+     * inside $critical: exit() does not run the finally below, and the connection would otherwise
+     * keep the lock until the request is over, shutdown hooks and all. A notify waiting behind it
+     * then answered PayGate so late that PayGate sent it again (ADO #3543). GET_LOCK is server-wide, and several sites share a MySQL server, so the
      * name is built from the database, the table prefix and the order id. When the lock cannot be
      * taken within ten seconds, $critical runs anyway: an order left unprocessed is worse than the
      * race the lock narrows, and every handler still re-reads before it writes.
@@ -1391,23 +1397,55 @@ class WC_Gateway_PayGate extends WC_Payment_Gateway
         $name   = null;
         $locked = false;
         if (is_object($wpdb) && method_exists($wpdb, 'get_var') && method_exists($wpdb, 'prepare')) {
-            $name   = 'paygate_' . md5(($wpdb->dbname ?? '') . '|' . ($wpdb->prefix ?? '') . '|' . $orderId);
-            $locked = (string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $name, 10)) === '1';
-            if (!$locked && function_exists('wc_get_logger')) {
-                wc_get_logger()->warning(
-                    'Could not take the lock for order ' . $orderId . ' within 10 seconds; continuing without it.',
-                    ['source' => 'payfast-gateway-web']
-                );
+            $name    = 'paygate_' . md5(($wpdb->dbname ?? '') . '|' . ($wpdb->prefix ?? '') . '|' . $orderId);
+            $started = microtime(true);
+            $locked  = (string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $name, 10)) === '1';
+            $waited  = microtime(true) - $started;
+            if ($locked) {
+                self::$heldOrderLocks[$name] = (self::$heldOrderLocks[$name] ?? 0) + 1;
+            }
+            if (function_exists('wc_get_logger')) {
+                if ($locked) {
+                    wc_get_logger()->info(
+                        sprintf('Took the lock for order %d after %.2f s.', $orderId, $waited),
+                        ['source' => 'payfast-gateway-web']
+                    );
+                } else {
+                    wc_get_logger()->warning(
+                        sprintf('Could not take the lock for order %d within 10 seconds (waited %.2f s); continuing without it.', $orderId, $waited),
+                        ['source' => 'payfast-gateway-web']
+                    );
+                }
             }
         }
 
         try {
             return $critical();
         } finally {
-            if ($locked) {
+            // Not when releaseOrderLocks() has already released it on the way out.
+            if ($locked && (self::$heldOrderLocks[$name] ?? 0) > 0) {
+                $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $name));
+                if (--self::$heldOrderLocks[$name] === 0) {
+                    unset(self::$heldOrderLocks[$name]);
+                }
+            }
+        }
+    }
+
+    /**
+     * Release every order lock this request holds. For a handler about to end the request inside
+     * withOrderLock: exit() skips its finally (ADO #3543).
+     */
+    public static function releaseOrderLocks(): void
+    {
+        global $wpdb;
+
+        foreach (self::$heldOrderLocks as $name => $count) {
+            for ($i = 0; $i < $count; $i++) {
                 $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $name));
             }
         }
+        self::$heldOrderLocks = [];
     }
 
     /**

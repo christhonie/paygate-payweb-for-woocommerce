@@ -356,4 +356,31 @@ final class RedirectHandlerTest extends TestCase
         self::assertSame('failed', $order->get_status());
         self::assertSame([$order->get_cancel_order_url()], World::$redirects);
     }
+
+    public static function everyFinalStatus(): array
+    {
+        return ['approved' => ['1'], 'declined' => ['2'], 'user cancelled' => ['4']];
+    }
+
+    /**
+     * ADO #3543: the redirect ends the request inside the order lock. The lock is released before
+     * the request ends, not when the connection closes after the shutdown hooks, which kept a
+     * notify arriving with the redirect waiting for seconds; and it is released once.
+     */
+    #[DataProvider('everyFinalStatus')]
+    public function testTheRedirectReleasesTheOrderLockBeforeTheRequestEnds(string $status): void
+    {
+        World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $portal = TestablePortal::create();
+        $portal->queryResponse = self::query($status);
+
+        $this->redirect($portal, $status);
+
+        self::assertNotNull($portal->eventsAtEnd, 'the handler ended the request');
+        self::assertCount(1, array_keys($portal->eventsAtEnd, 'lock'));
+        self::assertCount(1, array_keys($portal->eventsAtEnd, 'unlock'), 'released before the request ended');
+        self::assertCount(1, array_keys(World::$events, 'unlock'), 'released once');
+        $infos = array_column(array_filter(World::$log, fn($l) => $l['level'] === 'info'), 'message');
+        self::assertMatchesRegularExpression('/^Took the lock for order ' . self::ORDER_ID . ' after \d+\.\d\d s\.$/', implode("\n", $infos));
+    }
 }

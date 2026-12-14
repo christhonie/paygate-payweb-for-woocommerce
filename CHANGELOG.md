@@ -31,6 +31,10 @@
   delivered a second time.
 - A failure to start a payment shows the buyer a plain message, and the exception text goes to
   the log. A typo (`catch (Exceptione`) meant such exceptions were not caught at all.
+- The per-order lock is released when a handler ends the request inside it. `exit()` skipped
+  the release, so the lock stayed held until the whole request was over; a notify arriving with
+  the redirect waited 4 to 6 seconds behind it and answered PayGate so late that PayGate sent it
+  again. Each handler now logs how long it waited for the lock.
 
 ### Changed
 

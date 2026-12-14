@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -255,5 +256,28 @@ final class NotifyHandlerTest extends TestCase
 
         self::assertSame('pending', $order->get_status());
         self::assertSame([], World::$redirects);
+    }
+
+    public static function everyFinalStatus(): array
+    {
+        return ['approved' => ['1'], 'declined' => ['2'], 'user cancelled' => ['4']];
+    }
+
+    /**
+     * ADO #3543: notify ends the request inside the order lock. The lock is released before the
+     * request ends, and once.
+     */
+    #[DataProvider('everyFinalStatus')]
+    public function testNotifyReleasesTheOrderLockBeforeTheRequestEnds(string $status): void
+    {
+        World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
+        $portal = TestablePortal::create();
+
+        $this->notify($portal, self::payload($status));
+
+        self::assertNotNull($portal->eventsAtEnd, 'the handler ended the request');
+        self::assertCount(1, array_keys($portal->eventsAtEnd, 'lock'));
+        self::assertCount(1, array_keys($portal->eventsAtEnd, 'unlock'), 'released before the request ended');
+        self::assertCount(1, array_keys(World::$events, 'unlock'), 'released once');
     }
 }
