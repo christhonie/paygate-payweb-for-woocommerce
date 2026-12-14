@@ -244,7 +244,7 @@ final class RedirectHandlerTest extends TestCase
         $this->redirect($portal, '0');
 
         self::assertSame('pending', $order->get_status());
-        self::assertSame(['https://shop.test/checkout/order-pay/691/?pay_for_order=true&key=wc_order_691'], World::$redirects);
+        self::assertSame(['https://shop.test/checkout/order-pay/691/?pay_for_order=true&key=wc_order_691&paygate_result=unconfirmed'], World::$redirects);
     }
 
     /**
@@ -341,13 +341,14 @@ final class RedirectHandlerTest extends TestCase
         self::assertSame('pending', $order->get_status());
         self::assertSame([], $order->statusHistory);
         self::assertStringContainsString('other pay requests (EARLIER)', end($order->notes));
-        self::assertSame([$order->get_checkout_payment_url()], World::$redirects);
+        self::assertSame([$order->get_checkout_payment_url() . '&paygate_result=declined'], World::$redirects);
     }
 
     /**
      * ADO #3542: a decline or a cancel on the order's only pay request fails the order and sends
      * the buyer back to its pay page to try again, never to the cancel link, which is an empty
-     * basket for an EMS order and cancels a failed order when followed.
+     * basket for an EMS order and cancels a failed order when followed. The address says what
+     * happened, since the session cannot carry the notice (see PayPageResultTest).
      */
     #[DataProvider('failingStatuses')]
     public function testAFailedOrderSendsTheBuyerBackToItsPayPage(string $status): void
@@ -360,7 +361,8 @@ final class RedirectHandlerTest extends TestCase
         $this->redirect($portal, $status);
 
         self::assertSame('failed', $order->get_status());
-        self::assertSame([$order->get_checkout_payment_url()], World::$redirects);
+        $result = $status === '2' ? 'declined' : 'cancelled';
+        self::assertSame([$order->get_checkout_payment_url() . '&paygate_result=' . $result], World::$redirects);
         self::assertStringNotContainsString('cancel_order', implode(' ', World::$redirects));
     }
 
