@@ -854,18 +854,18 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
     }
 
     /**
-     * Set an unpaid order to Failed and send the buyer to the cancel link. A paid order is
-     * left as it is, and the buyer goes to the order-received page instead: the cancel link
-     * would let WooCommerce cancel it.
-     */
-    /**
      * Fail an unpaid order on a declined or cancelled pay request, from the redirect or notify.
+     * A paid order is left as it is, and the buyer goes to the order-received page instead.
      *
      * When the order holds other pay requests, this answer settles only one of them: another may
      * still be open in a second tab, or approved without its notify having arrived (PR 7 review).
      * The order is then left Pending, which keeps it in the cron's sweep, and the cron decides
-     * across all of them. The buyer is sent back to the pay page rather than to the cancel link,
-     * because following that link cancels a pending order.
+     * across all of them.
+     *
+     * Either way the buyer goes back to the order's pay page, with the declined or cancelled
+     * notice, to try again. Never to WooCommerce's cancel link: that is an empty basket for an
+     * order made outside the basket, as every EMS order is, and following it cancels a pending or
+     * failed order, which EMS then reports as cancelled (ADO #3542).
      */
     private function failUnpaidOrder($order, string $note, string $payRequestId, string $source = 'redirect'): void
     {
@@ -892,7 +892,7 @@ class WC_Gateway_PayGate_Portal extends WC_Gateway_PayGate
             $order->add_order_note($note);
             $order->update_status(self::FAILED);
         }
-        $this->sendBuyer($order->get_cancel_order_url(), $source);
+        $this->sendBuyer($order->get_checkout_payment_url(), $source);
     }
 
     /**
