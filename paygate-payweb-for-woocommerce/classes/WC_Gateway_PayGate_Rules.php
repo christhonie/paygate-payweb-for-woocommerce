@@ -229,6 +229,36 @@ class WC_Gateway_PayGate_Rules
      *
      * @param mixed $recorded the order's PAY_REQUESTS_META value
      */
+    /**
+     * Whether a PayWeb query answer means the pay request is still open: no card has been
+     * submitted on it yet (ADO #1614).
+     *
+     * PayWeb gives that answer two ways. TRANSACTION_STATUS 0 ("not done") is what it reports
+     * once a transaction exists. A pay request on which no card has been entered has no
+     * transaction yet, and the query answers ERROR=NO_TRANS_DATA with no status at all. That is
+     * the common case on the pay page, a buyer who reached PayGate and came back without paying;
+     * measured on the test terminal, such a pay request answers NO_TRANS_DATA before and after
+     * its payment page is shown, and PayGate shows the page again for it. Any other error, or no
+     * answer, is not an open pay request.
+     *
+     * @param mixed $answer the parsed query response
+     */
+    public static function isOpenPayRequest($answer): bool
+    {
+        if (!is_array($answer)) {
+            return false;
+        }
+        $status = $answer['TRANSACTION_STATUS'] ?? null;
+        if (is_numeric($status)) {
+            return (int)$status === self::STATUS_NOT_DONE;
+        }
+        if ($status !== null && $status !== '') {
+            return false;
+        }
+
+        return ($answer['ERROR'] ?? null) === 'NO_TRANS_DATA';
+    }
+
     public static function reusablePayRequest($recorded, string $amount, string $reference, int $now, string $choices = ''): ?array
     {
         $list = self::recordedList($recorded);
