@@ -344,16 +344,23 @@ final class RedirectHandlerTest extends TestCase
         self::assertSame([$order->get_checkout_payment_url()], World::$redirects);
     }
 
-    public function testADeclineFailsAnOrderWithOnlyThatPayRequestAndOffersTheCancelLink(): void
+    /**
+     * ADO #3542: a decline or a cancel on the order's only pay request fails the order and sends
+     * the buyer back to its pay page to try again, never to the cancel link, which is an empty
+     * basket for an EMS order and cancels a failed order when followed.
+     */
+    #[DataProvider('failingStatuses')]
+    public function testAFailedOrderSendsTheBuyerBackToItsPayPage(string $status): void
     {
         $order = World::addOrder(new FakeOrder(self::ORDER_ID, 'pending'));
         $order->notes[] = 'Initiate on Payfast Gateway started. Pay Request Id: ' . self::PAY_REQUEST_ID;
         $portal = TestablePortal::create();
-        $portal->queryResponse = self::query('2');
+        $portal->queryResponse = self::query($status);
 
-        $this->redirect($portal, '2');
+        $this->redirect($portal, $status);
 
         self::assertSame('failed', $order->get_status());
-        self::assertSame([$order->get_cancel_order_url()], World::$redirects);
+        self::assertSame([$order->get_checkout_payment_url()], World::$redirects);
+        self::assertStringNotContainsString('cancel_order', implode(' ', World::$redirects));
     }
 }
